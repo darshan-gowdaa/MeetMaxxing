@@ -100,6 +100,9 @@ def test_calendar_auth_url_and_state(auth_client, monkeypatch):
 
 
 def test_calendar_callback_persists_token(auth_client, monkeypatch):
+    from starlette.requests import Request
+    from backend.services.calendar_sync import prepare_calendar_auth
+
     client, user = auth_client
     store = {
         "users": [
@@ -124,12 +127,26 @@ def test_calendar_callback_persists_token(auth_client, monkeypatch):
         mock_exchange,
     )
 
-    state = base64.urlsafe_b64encode(
-        json.dumps({"user_id": user["user_id"]}).encode()
-    ).decode()
+    dummy_req = Request(
+        {
+            "type": "http",
+            "method": "GET",
+            "path": "/calendar/auth-url",
+            "headers": [],
+            "scheme": "https",
+            "server": ("meetmaxxing-api.onrender.com", 443),
+        }
+    )
+    state, _ = prepare_calendar_auth(dummy_req, user["user_id"])
     resp = client.get(f"/calendar/callback?code=mock-auth-code&state={state}")
     assert resp.status_code == 200
-    assert resp.json()["status"] == "connected"
+    body = resp.json()
+    assert body["status"] == "pending"
+    assert store["users"][0]["calendar_token"] is None
+
+    fin = client.post("/calendar/finalize", json={"grant_id": body["grant_id"]})
+    assert fin.status_code == 200
+    assert fin.json()["status"] == "connected"
 
     persisted_token = store["users"][0]["calendar_token"]
     assert persisted_token is not None

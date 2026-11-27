@@ -120,8 +120,18 @@ def ensure_meeting_record(
             return res.data[0]
     except Exception as e:
         logger.warning(
-            "[DB] Insert meeting failed: {}, retrying without optional fields", e
+            "[DB] Insert meeting failed: {}, checking ownership / retrying", e
         )
+        # If collision happened because another org already owns this ID, fail closed
+        existing = get_meeting_record(supabase, meeting_id)
+        if (
+            existing
+            and existing.get("org_id") != org_id
+            and existing.get("user_id") != user_id
+        ):
+            from fastapi import HTTPException
+
+            raise HTTPException(status_code=403, detail="Access denied to meeting")
         insert_data.pop("google_meet_link", None)
         try:
             res = supabase.table("meetings").insert(insert_data).execute()
@@ -139,3 +149,31 @@ def ensure_meeting_record(
         "attendees": [],
         "org_id": org_id,
     }
+
+
+def require_scoped_meeting(
+    meeting_id: str,
+    org_id: str,
+    user_id: str = "",
+    *,
+    create_if_missing: bool = False,
+) -> dict:
+    """Verify meeting belongs to caller's org; raise 403/404 otherwise."""
+    from fastapi import HTTPException
+
+    supabase = get_supabase_admin()
+    meeting = get_meeting_record(supabase, meeting_id, org_id) if org_id else None
+    if not meeting:
+        unscoped = get_meeting_record(supabase, meeting_id)
+        if unscoped:
+            m_org = unscoped.get("org_id")
+            m_user = unscoped.get("user_id")
+            if (org_id and m_org == org_id) or (user_id and m_user == user_id):
+                meeting = unscoped
+            else:
+                raise HTTPException(status_code=403, detail="Access denied to meeting")
+    if not meeting and create_if_missing and user_id:
+        meeting = ensure_meeting_record(supabase, meeting_id, org_id, user_id)
+    if not meeting:
+        raise HTTPException(status_code=404, detail="Meeting not found")
+    return meeting

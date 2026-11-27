@@ -452,26 +452,8 @@ ext.onActionClicked(async (tab) => {
     return;
   }
 
-  // If clicked on any normal web page outside Google Meet, slide in the sidebar on current page
-  if (tab?.id && tab.url && (tab.url.startsWith("http://") || tab.url.startsWith("https://"))) {
-    try {
-      const res = await ext.sendTabMessage(tab.id, { type: "TOGGLE_PANEL" });
-      if (!res && ext.api?.scripting?.executeScript) {
-        await ext.api.scripting.executeScript({
-          target: { tabId: tab.id },
-          files: ["config.js", "compat.js", "content-panel.js"]
-        });
-        await ext.api.scripting.insertCSS({
-          target: { tabId: tab.id },
-          files: ["styles/injected-panel.css"]
-        });
-        await ext.sendTabMessage(tab.id, { type: "TOGGLE_PANEL_OPEN" });
-      }
-      return;
-    } catch (e) {}
-  }
-
-  // Fallback for browser internal pages (chrome://, about:): focus existing meet or open meet
+  // Outside Google Meet (non-Meet tabs cannot frame extension pages under CSP),
+  // focus an existing Meet tab or launch Google Meet where the sidebar loads directly.
   try {
     const meetTabs = await ext.tabs.query({ url: "https://meet.google.com/*" });
     if (meetTabs && meetTabs.length > 0) {

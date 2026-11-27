@@ -54,18 +54,19 @@ async def run_end_pipeline(
                         supabase.table("meetings")
                         .update({"status": "processing"})
                         .eq("id", target_id)
+                        .eq("org_id", org_id)
                         .execute()
                     )
                 )
             except Exception:
                 pass
 
-        # get transcript
-        utterances = await get_full_transcript(meeting_id)
+        # get transcript (org-scoped)
+        utterances = await get_full_transcript(meeting_id, org_id=org_id)
         if not utterances and google_code:
-            utterances = await get_full_transcript(google_code)
+            utterances = await get_full_transcript(google_code, org_id=org_id)
         if not utterances and target_id:
-            utterances = await get_full_transcript(target_id)
+            utterances = await get_full_transcript(target_id, org_id=org_id)
 
         old_utterances = (
             meeting_row.get("transcript_data")
@@ -97,7 +98,7 @@ async def run_end_pipeline(
 
         # Persist transcript to DB if target_id exists
         if target_id and utterances:
-            await persist_transcript_to_db(target_id, utterances)
+            await persist_transcript_to_db(target_id, utterances, org_id=org_id)
 
         if not utterances:
             logger.warning(
@@ -109,6 +110,7 @@ async def run_end_pipeline(
                         supabase.table("meetings")
                         .update({"status": "no_transcript"})
                         .eq("id", target_id)
+                        .eq("org_id", org_id)
                         .execute()
                     )
                 )
@@ -170,6 +172,7 @@ async def run_end_pipeline(
                 "attendees": attendees,
                 "utterances": utterances,
                 "user_id": user_id,
+                "org_id": org_id,
                 "summary_style": summary_style,
                 "language": language_pref,
                 "extract_actions": auto_extract_actions,
@@ -293,6 +296,7 @@ async def run_end_pipeline(
                         }
                     )
                     .eq("id", target_id)
+                    .eq("org_id", org_id)
                     .execute()
                 )
             )
@@ -484,7 +488,17 @@ async def run_end_pipeline(
             if not slack_webhook:
                 return
             try:
+                import urllib.parse
+
                 import httpx
+
+                parsed_hook = urllib.parse.urlparse(slack_webhook)
+                if (
+                    parsed_hook.scheme != "https"
+                    or parsed_hook.netloc != "hooks.slack.com"
+                ):
+                    logger.warning("Blocked invalid non-Slack webhook URL")
+                    return
 
                 actions_list = [
                     f"• *{ai.get('text', '')}* (Owner: _{ai.get('owner', 'Unassigned')}_)"

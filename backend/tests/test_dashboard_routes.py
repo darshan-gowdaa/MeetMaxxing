@@ -123,13 +123,10 @@ def test_suggest_meeting_title_api_prefix(client):
     assert isinstance(data["suggested_title"], str)
 
 
-def test_suggest_meeting_title_org_fallback(client):
-    # Meeting belongs to "other-org-99", user belongs to "test-org-1"
+def test_suggest_meeting_title_cross_org_rejected(client):
+    # Meeting belongs to "other-org-99", user belongs to "test-org-1" — must reject
     resp = client.post(f"/dashboard/meetings/{DIFFERENT_ORG_MEETING_ID}/suggest-title")
-    assert resp.status_code == 200
-    data = resp.json()
-    assert "suggested_title" in data
-    assert isinstance(data["suggested_title"], str)
+    assert resp.status_code == 403
 
 
 def test_suggest_meeting_title_payload_fallback(client):

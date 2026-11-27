@@ -29,12 +29,14 @@ def normalize_chunk(raw: dict) -> dict:
     }
 
 
-async def ingest_chunk(raw_chunk: dict, on_ai_chunk_ready=None) -> dict:
+async def ingest_chunk(
+    raw_chunk: dict, on_ai_chunk_ready=None, org_id: str | None = None
+) -> dict:
     """Normalize and store a single transcript chunk to Redis."""
     chunk = normalize_chunk(raw_chunk)
     if chunk["meeting_id"] and chunk["text"]:
         chunk["source"] = "dom"
-        await append_transcript_chunk(chunk["meeting_id"], chunk)
+        await append_transcript_chunk(chunk["meeting_id"], chunk, org_id=org_id)
 
         if on_ai_chunk_ready:
             import asyncio
@@ -47,7 +49,9 @@ async def ingest_chunk(raw_chunk: dict, on_ai_chunk_ready=None) -> dict:
     return chunk
 
 
-async def persist_transcript_to_db(meeting_id: str, utterances: list[dict]) -> None:
+async def persist_transcript_to_db(
+    meeting_id: str, utterances: list[dict], org_id: str | None = None
+) -> None:
     """Persist full transcript to Supabase after meeting ends."""
     import asyncio
     from ..core.database import get_meeting_record
@@ -56,15 +60,15 @@ async def persist_transcript_to_db(meeting_id: str, utterances: list[dict]) -> N
     target_uuid = meeting_id
     if not is_valid_uuid(meeting_id):
         record = await asyncio.to_thread(
-            lambda: get_meeting_record(supabase, meeting_id)
+            lambda: get_meeting_record(supabase, meeting_id, org_id)
         )
         if record and record.get("id"):
             target_uuid = record["id"]
         else:
             return
 
-    await asyncio.to_thread(
-        lambda: (
+    def _update():
+        q = (
             supabase.table("meetings")
             .update(
                 {
@@ -73,9 +77,12 @@ async def persist_transcript_to_db(meeting_id: str, utterances: list[dict]) -> N
                 }
             )
             .eq("id", target_uuid)
-            .execute()
         )
-    )
+        if org_id:
+            q = q.eq("org_id", org_id)
+        return q.execute()
+
+    await asyncio.to_thread(_update)
 
 
 async def create_meeting_record(
@@ -123,6 +130,6 @@ async def create_meeting_record(
             raise
 
     if clean_code:
-        await set_meeting_alias(meeting_id, clean_code)
+        await set_meeting_alias(meeting_id, clean_code, org_id=org_id)
 
     return result.data[0] if result.data else {}

@@ -80,7 +80,7 @@ _origins = list({settings.FRONTEND_URL, "https://meetmaxxing.vercel.app"})
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_origins,
-    allow_origin_regex=r"^https://.*\.vercel\.app$|^moz-extension://.*$|^chrome-extension://.*$",
+    allow_origin_regex=r"^https://meetmaxxing(-[a-z0-9-]+)?\.vercel\.app$|^moz-extension://.*$|^chrome-extension://.*$",
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["*"],

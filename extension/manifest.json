@@ -50,6 +50,9 @@
       "48": "assets/icons/icon48.png"
     }
   },
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'self'; frame-ancestors https://meet.google.com;"
+  },
   "web_accessible_resources": [
     {
       "resources": [
@@ -57,7 +60,7 @@
         "styles/*",
         "dist/*"
       ],
-      "matches": ["<all_urls>"]
+      "matches": ["https://meet.google.com/*"]
     }
   ]
 }

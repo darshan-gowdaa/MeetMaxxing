@@ -2,12 +2,13 @@
 Cross-meeting memory query endpoint.
 """
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from loguru import logger
 
 from ..agents.memory_agent import run_memory_agent
 from ..core.auth import get_current_user
+from ..core.database import get_meeting_record, get_supabase_admin
 
 router = APIRouter(prefix="/memory", tags=["memory"])
 
@@ -37,7 +38,21 @@ async def query_memory(
     - "What was decided about the API design?"
     """
     # Merge explicit filter fields into filters dict
-    filters = req.filters or {}
+    filters = dict(req.filters or {})
+    if filters.get("current_meeting_id"):
+        raw_ids = filters["current_meeting_id"]
+        id_list = [raw_ids] if isinstance(raw_ids, str) else list(raw_ids)
+        supabase = get_supabase_admin()
+        for m_id in id_list:
+            if not m_id or m_id == "global":
+                continue
+            existing = get_meeting_record(supabase, m_id)
+            if (
+                existing
+                and existing.get("org_id") != user["org_id"]
+                and existing.get("user_id") != user["user_id"]
+            ):
+                raise HTTPException(status_code=403, detail="Access denied to meeting")
     if req.speaker_id:
         filters["speaker_id"] = req.speaker_id
     if req.topic:

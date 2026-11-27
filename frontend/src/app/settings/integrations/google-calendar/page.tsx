@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useCallback, Suspense } from "react";
+import { useState, useEffect, useCallback, useRef, Suspense } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
@@ -244,10 +244,60 @@ function GoogleCalendarContent() {
     }
   }, [token, fetchUpcomingMeetEvents]);
 
-  // Handle OAuth query params on mount & trigger automatic sync
+  const finalizedGrantRef = useRef<string | null>(null);
+
+  // Handle OAuth query params on mount & finalize authenticated grant
   useEffect(() => {
     const calendarParam = searchParams.get("calendar");
     const calendarError = searchParams.get("calendar_error");
+    const grantId = searchParams.get("grant");
+
+    if (calendarParam === "pending" && grantId) {
+      if (!token || finalizedGrantRef.current === grantId) return;
+      finalizedGrantRef.current = grantId;
+      (async () => {
+        try {
+          let res = await fetch(`${API_URL}/api/calendar/finalize`, {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${token}`,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({ grant_id: grantId }),
+          });
+          if (res.status === 404) {
+            res = await fetch(`${API_URL}/calendar/finalize`, {
+              method: "POST",
+              headers: {
+                Authorization: `Bearer ${token}`,
+                "Content-Type": "application/json",
+              },
+              body: JSON.stringify({ grant_id: grantId }),
+            });
+          }
+          if (res.ok) {
+            showMessage(
+              "Google Calendar successfully connected! Syncing your Google Meet schedule...",
+              { variant: "success" }
+            );
+            fetchCalendarStatus();
+          } else {
+            const err = await res.json().catch(() => ({}));
+            showMessage(
+              `Google Calendar connection failed: ${err.detail || "Authorization rejected"}`,
+              { variant: "error" }
+            );
+          }
+        } catch {
+          showMessage("Google Calendar finalization failed", {
+            variant: "error",
+          });
+        } finally {
+          router.replace("/settings/integrations/google-calendar");
+        }
+      })();
+      return;
+    }
 
     if (calendarParam === "connected") {
       showMessage(
@@ -262,7 +312,7 @@ function GoogleCalendarContent() {
       });
       router.replace("/settings/integrations/google-calendar");
     }
-  }, [searchParams, showMessage, router]);
+  }, [searchParams, token, showMessage, router, fetchCalendarStatus]);
 
   // Auto-sync whenever page is opened / mounted
   useEffect(() => {

@@ -59,17 +59,19 @@ async def generate_late_join_recap(
     meeting_id: str,
     force: bool = False,
     user_id: str | None = None,
+    org_id: str | None = None,
 ) -> dict:
     now = time.time()
+    cache_key = f"{org_id}:{meeting_id}" if org_id else meeting_id
 
     if (
         not force
-        and meeting_id in _last_recaps
-        and (now - _last_recap_times.get(meeting_id, 0) < 120)
+        and cache_key in _last_recaps
+        and (now - _last_recap_times.get(cache_key, 0) < 120)
     ):
-        return _last_recaps[meeting_id]
+        return _last_recaps[cache_key]
 
-    chunks = await get_full_transcript(meeting_id)
+    chunks = await get_full_transcript(meeting_id, org_id=org_id)
 
     if not chunks:
         return {
@@ -105,8 +107,8 @@ async def generate_late_join_recap(
                 "who_said_what": [],
             }
         else:
-            _last_recaps[meeting_id] = result
-            _last_recap_times[meeting_id] = now
+            _last_recaps[cache_key] = result
+            _last_recap_times[cache_key] = now
 
         result["powered_by"] = powered_by
         return result

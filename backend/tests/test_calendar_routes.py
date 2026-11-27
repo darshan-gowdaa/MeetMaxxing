@@ -91,7 +91,10 @@ async def test_calendar_callback_error_redirect():
 
 @pytest.mark.asyncio
 async def test_calendar_callback_success_redirect():
-    """Verify successful OAuth callback redirects browser to frontend settings with calendar=connected."""
+    """Verify signed OAuth callback redirects to pending grant and finalizes only for owning user."""
+    from starlette.requests import Request
+    from backend.services.calendar_sync import prepare_calendar_auth
+
     with (
         patch(
             "backend.api.routes_calendar.exchange_calendar_code",
@@ -111,24 +114,73 @@ async def test_calendar_callback_success_redirect():
         mock_table.eq.return_value = mock_table
         mock_table.execute.return_value = None
 
-        import base64
-        import json
-
-        state_encoded = base64.urlsafe_b64encode(
-            json.dumps({"user_id": "test-user-123"}).encode()
-        ).decode()
+        fake_req = Request(
+            {
+                "type": "http",
+                "method": "GET",
+                "headers": [(b"host", b"localhost:8000")],
+                "scheme": "http",
+                "path": "/calendar/auth-url",
+                "query_string": b"",
+            }
+        )
+        signed_state, _ = prepare_calendar_auth(
+            fake_req,
+            "test-user-123",
+            frontend_origin="https://evil.example.com",
+        )
 
         async with AsyncClient(
             transport=ASGITransport(app=app),
             base_url="http://localhost:8000",
             follow_redirects=False,
         ) as client:
+            # 1. Unsigned / forged state must be rejected without exchanging code
+            import base64
+            import json
+
+            forged = base64.urlsafe_b64encode(
+                json.dumps({"user_id": "test-user-123"}).encode()
+            ).decode()
+            forged_res = await client.get(
+                f"/calendar/callback?code=mock-code&state={forged}",
+                headers={"accept": "text/html"},
+            )
+            assert forged_res.status_code == 302
+            assert "calendar_error=invalid_state" in forged_res.headers["location"]
+            assert not mock_exchange.called
+
+            # 2. Signed state with untrusted frontend_origin must sanitize redirect target
             res = await client.get(
-                f"/calendar/callback?code=mock-code&state={state_encoded}",
+                f"/calendar/callback?code=mock-code&state={signed_state}",
                 headers={"accept": "text/html"},
             )
             assert res.status_code == 302
-            assert "calendar=connected" in res.headers["location"]
+            loc = res.headers["location"]
+            assert "evil.example.com" not in loc
+            assert "calendar=pending" in loc
+            assert "grant=" in loc
+
+            # 3. Extract grant_id and test mismatch rejection vs owner finalization
+            import urllib.parse
+
+            grant_id = urllib.parse.parse_qs(urllib.parse.urlparse(loc).query)["grant"][
+                0
+            ]
+
+            from backend.core.auth import get_current_user
+
+            app.dependency_overrides[get_current_user] = lambda: {
+                "user_id": "victim-user-999",
+                "org_id": "org-victim",
+            }
+            try:
+                mismatch = await client.post(
+                    "/calendar/finalize", json={"grant_id": grant_id}
+                )
+                assert mismatch.status_code == 403
+            finally:
+                app.dependency_overrides.pop(get_current_user, None)
 
 
 @pytest.mark.asyncio

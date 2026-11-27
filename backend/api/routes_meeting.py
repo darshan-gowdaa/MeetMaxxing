@@ -10,7 +10,11 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from ..core.auth import get_current_user
-from ..core.database import get_meeting_record, get_supabase_admin
+from ..core.database import (
+    get_meeting_record,
+    get_supabase_admin,
+    require_scoped_meeting,
+)
 from ..services.meeting_pipeline import run_end_pipeline
 
 logger = logging.getLogger(__name__)
@@ -49,14 +53,16 @@ async def end_meeting(
     5. Persist summary + memory to Qdrant
     6. Run Scheduler Agent if follow-up needed
     """
-    # Immediately mark as processing so UI shows correct state
+    # Verify caller owns or may create the meeting before queueing end pipeline
+    rec = require_scoped_meeting(
+        meeting_id, user["org_id"], user["user_id"], create_if_missing=True
+    )
     try:
         supabase = get_supabase_admin()
-        rec = get_meeting_record(supabase, meeting_id, user["org_id"])
         if rec and rec.get("id"):
             supabase.table("meetings").update({"status": "processing"}).eq(
                 "id", rec["id"]
-            ).execute()
+            ).eq("org_id", user["org_id"]).execute()
     except Exception:
         pass
 
@@ -86,8 +92,8 @@ async def reprocess_meeting(
         raise HTTPException(status_code=404, detail="Meeting not found")
 
     target_id = rec.get("id") or meeting_id
-    supabase.table("meetings").update({"status": "processing"}).eq(
-        "id", target_id
+    supabase.table("meetings").update({"status": "processing"}).eq("id", target_id).eq(
+        "org_id", user["org_id"]
     ).execute()
 
     background_tasks.add_task(

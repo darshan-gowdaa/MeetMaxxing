@@ -54,6 +54,9 @@ class MemoryRedis:
     async def expire(self, key: str, ttl: int) -> bool:
         return True  # TTL not tracked in memory fallback
 
+    async def delete(self, key: str) -> int:
+        return 1 if _memory_store.pop(key, None) is not None else 0
+
 
 def _get_pool() -> aioredis.ConnectionPool:
     global _pool
@@ -90,19 +93,28 @@ async def _get_redis() -> aioredis.Redis | MemoryRedis:
         return MemoryRedis()
 
 
-async def set_meeting_alias(id1: str, id2: str) -> None:
+def _key_prefix(org_id: str | None) -> str:
+    """Return optional org-namespace prefix for tenant isolation in Redis."""
+    return f"{org_id}:" if org_id else ""
+
+
+async def set_meeting_alias(id1: str, id2: str, org_id: str | None = None) -> None:
     """Link UUID meeting ID and Google Meet code alias in Redis."""
     if not id1 or not id2 or id1 == id2:
         return
     r = await _get_redis()
-    await r.set(f"meeting_alias:{id1}", id2, ex=TRANSCRIPT_TTL)
-    await r.set(f"meeting_alias:{id2}", id1, ex=TRANSCRIPT_TTL)
+    prefix = _key_prefix(org_id)
+    await r.set(f"meeting_alias:{prefix}{id1}", id2, ex=TRANSCRIPT_TTL)
+    await r.set(f"meeting_alias:{prefix}{id2}", id1, ex=TRANSCRIPT_TTL)
 
 
-async def append_transcript_chunk(meeting_id: str, chunk: dict) -> None:
+async def append_transcript_chunk(
+    meeting_id: str, chunk: dict, org_id: str | None = None
+) -> None:
     """Append a serialized transcript chunk to the live meeting Redis list with deduplication."""
     r = await _get_redis()
-    key = f"transcript:{meeting_id}"
+    prefix = _key_prefix(org_id)
+    key = f"transcript:{prefix}{meeting_id}"
     chunk_json = json.dumps(chunk)
 
     last_raw = await r.lrange(key, -1, -1)
@@ -129,9 +141,9 @@ async def append_transcript_chunk(meeting_id: str, chunk: dict) -> None:
                         await pipe.execute()
                     await r.expire(key, TRANSCRIPT_TTL)
 
-                    alias = await r.get(f"meeting_alias:{meeting_id}")
+                    alias = await r.get(f"meeting_alias:{prefix}{meeting_id}")
                     if alias:
-                        alias_key = f"transcript:{alias}"
+                        alias_key = f"transcript:{prefix}{alias}"
                         if isinstance(r, MemoryRedis):
                             if _memory_store.get(alias_key):
                                 _memory_store[alias_key][-1] = chunk_json
@@ -149,31 +161,59 @@ async def append_transcript_chunk(meeting_id: str, chunk: dict) -> None:
     await r.expire(key, TRANSCRIPT_TTL)
 
     # Mirror to alias key if one exists
-    alias = await r.get(f"meeting_alias:{meeting_id}")
+    alias = await r.get(f"meeting_alias:{prefix}{meeting_id}")
     if alias:
-        await r.rpush(f"transcript:{alias}", chunk_json)
-        await r.expire(f"transcript:{alias}", TRANSCRIPT_TTL)
+        await r.rpush(f"transcript:{prefix}{alias}", chunk_json)
+        await r.expire(f"transcript:{prefix}{alias}", TRANSCRIPT_TTL)
 
 
-async def get_transcript_window(meeting_id: str, last_n: int = 50) -> list[dict]:
+async def get_transcript_window(
+    meeting_id: str, last_n: int = 50, org_id: str | None = None
+) -> list[dict]:
     """Fetch last N transcript chunks for the rolling window."""
     r = await _get_redis()
-    key = f"transcript:{meeting_id}"
+    prefix = _key_prefix(org_id)
+    key = f"transcript:{prefix}{meeting_id}"
     raw = await r.lrange(key, -last_n, -1)
     if not raw:
-        alias = await r.get(f"meeting_alias:{meeting_id}")
+        alias = await r.get(f"meeting_alias:{prefix}{meeting_id}")
         if alias:
-            raw = await r.lrange(f"transcript:{alias}", -last_n, -1)
+            raw = await r.lrange(f"transcript:{prefix}{alias}", -last_n, -1)
     return [json.loads(item) for item in raw]
 
 
-async def get_full_transcript(meeting_id: str) -> list[dict]:
+async def get_full_transcript(meeting_id: str, org_id: str | None = None) -> list[dict]:
     """Fetch entire transcript from Redis (used at meeting end)."""
     r = await _get_redis()
-    key = f"transcript:{meeting_id}"
+    prefix = _key_prefix(org_id)
+    key = f"transcript:{prefix}{meeting_id}"
     raw = await r.lrange(key, 0, -1)
     if not raw:
-        alias = await r.get(f"meeting_alias:{meeting_id}")
+        alias = await r.get(f"meeting_alias:{prefix}{meeting_id}")
         if alias:
-            raw = await r.lrange(f"transcript:{alias}", 0, -1)
+            raw = await r.lrange(f"transcript:{prefix}{alias}", 0, -1)
     return [json.loads(item) for item in raw]
+
+
+async def store_pending_oauth_grant(
+    grant_id: str, payload: dict, ttl: int = 180
+) -> None:
+    """Store short-lived single-use OAuth token payload pending authenticated finalization."""
+    r = await _get_redis()
+    await r.set(f"oauth_grant:{grant_id}", json.dumps(payload), ex=ttl)
+
+
+async def consume_pending_oauth_grant(grant_id: str) -> dict | None:
+    """Atomically fetch and delete a pending OAuth grant if present."""
+    if not grant_id:
+        return None
+    r = await _get_redis()
+    key = f"oauth_grant:{grant_id}"
+    raw = await r.get(key)
+    if not raw:
+        return None
+    await r.delete(key)
+    try:
+        return json.loads(raw)
+    except Exception:
+        return None

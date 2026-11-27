@@ -14,7 +14,11 @@ from pydantic import BaseModel
 
 from ..agents.orchestrator import AgentTrigger, dispatch
 from ..core.auth import get_current_user, get_user_from_token
-from ..core.database import get_meeting_record, get_supabase_admin
+from ..core.database import (
+    get_meeting_record,
+    get_supabase_admin,
+    require_scoped_meeting,
+)
 from ..services.transcript import create_meeting_record, ingest_chunk
 
 router = APIRouter(prefix="/ingest", tags=["transcript"])
@@ -45,26 +49,8 @@ class StartMeetingRequest(BaseModel):
 
 
 def _require_scoped_meeting(meeting_id: str, org_id: str, user_id: str = "") -> dict:
-    """Ensure the meeting exists and belongs to the caller's org before dispatching."""
-    supabase = get_supabase_admin()
-    meeting = get_meeting_record(supabase, meeting_id, org_id)
-    if not meeting:
-        # Fall back to checking meeting without org filter only if meeting belongs to caller
-        unscoped = get_meeting_record(supabase, meeting_id)
-        if unscoped:
-            m_org = unscoped.get("org_id")
-            m_user = unscoped.get("user_id")
-            if (org_id and m_org == org_id) or (user_id and m_user == user_id):
-                meeting = unscoped
-            else:
-                raise HTTPException(status_code=403, detail="Access denied to meeting")
-    if not meeting and user_id:
-        from ..core.database import ensure_meeting_record
-
-        meeting = ensure_meeting_record(supabase, meeting_id, org_id, user_id)
-    if not meeting:
-        raise HTTPException(status_code=404, detail="Meeting not found")
-    return meeting
+    """Delegate to shared org-scoped meeting verification."""
+    return require_scoped_meeting(meeting_id, org_id, user_id, create_if_missing=True)
 
 
 @router.get("/realtime/{meeting_id}")
@@ -110,6 +96,7 @@ async def get_late_recap(
             "meeting_id": meeting_id,
             "force": force,
             "user_id": user["user_id"],
+            "org_id": user["org_id"],
         },
     )
     return result
@@ -144,7 +131,7 @@ async def ingest_transcript_chunk(
     logger.debug(
         "[MeetMaxxing REST Ingest] [AUDIO] {}: <audio chunk received>", chunk.speaker
     )
-    result = await ingest_chunk(chunk.model_dump())
+    result = await ingest_chunk(chunk.model_dump(), org_id=user.get("org_id"))
     # Broadcast to active WS connections if any exist
     if chunk.meeting_id in _active_connections and result.get("text"):
         for ws in list(_active_connections[chunk.meeting_id]):
@@ -268,7 +255,7 @@ async def ingest_audio_chunk(
             "timestamp_ms": 0,
             "platform": "google_meet",
         }
-        clean_chunk = await ingest_chunk(chunk_data)
+        clean_chunk = await ingest_chunk(chunk_data, org_id=user.get("org_id"))
         if req.meeting_id in _active_connections and clean_chunk.get("text"):
             for ws in list(_active_connections[req.meeting_id]):
                 try:
@@ -370,7 +357,9 @@ async def transcript_websocket(websocket: WebSocket, meeting_id: str):
                     except Exception:
                         pass
 
-            clean_chunk = await ingest_chunk(raw, on_ai_chunk_ready=broadcast_ai_chunk)
+            clean_chunk = await ingest_chunk(
+                raw, on_ai_chunk_ready=broadcast_ai_chunk, org_id=user.get("org_id")
+            )
 
             # Acknowledge receipt
             await websocket.send_json({"type": "ack", "chunk_id": str(uuid.uuid4())})

@@ -21,6 +21,8 @@ from ..memory.schemas import MemoryPoint, MemoryType
 router = APIRouter(prefix="/context", tags=["context"])
 
 MAX_FILE_SIZE = 15 * 1024 * 1024  # 15MB
+MAX_PDF_PAGES = 200
+MAX_EXTRACTED_CHARS = 500_000
 
 
 def _sync_extract_text(raw: bytes, filename: str) -> str:
@@ -28,19 +30,23 @@ def _sync_extract_text(raw: bytes, filename: str) -> str:
     bio = io.BytesIO(raw)
     if filename.endswith(".pdf"):
         pdf_reader = PyPDF2.PdfReader(bio)
-        for page in pdf_reader.pages:
+        for idx, page in enumerate(pdf_reader.pages):
+            if idx >= MAX_PDF_PAGES or len(content) >= MAX_EXTRACTED_CHARS:
+                break
             text = page.extract_text()
             if text:
                 content += text + "\n"
     elif filename.endswith(".docx"):
         doc = docx.Document(bio)
         for para in doc.paragraphs:
+            if len(content) >= MAX_EXTRACTED_CHARS:
+                break
             content += para.text + "\n"
     elif filename.endswith(".txt"):
-        content = raw.decode("utf-8", errors="replace")
+        content = raw[:MAX_EXTRACTED_CHARS].decode("utf-8", errors="replace")
     else:
         raise HTTPException(status_code=400, detail="Unsupported file type")
-    return content
+    return content[:MAX_EXTRACTED_CHARS]
 
 
 async def extract_text_from_file(file: UploadFile) -> str:
@@ -113,6 +119,18 @@ class ContextChatRequest(BaseModel):
 
 @router.post("/chat")
 async def chat_context(req: ContextChatRequest, user: dict = Depends(get_current_user)):
+    # Block cross-tenant meeting references before hitting Qdrant or Redis
+    if req.meeting_id and req.meeting_id != "global":
+        from ..core.database import get_meeting_record, get_supabase_admin
+
+        supabase = get_supabase_admin()
+        existing = get_meeting_record(supabase, req.meeting_id)
+        if (
+            existing
+            and existing.get("org_id") != user["org_id"]
+            and existing.get("user_id") != user["user_id"]
+        ):
+            raise HTTPException(status_code=403, detail="Access denied to meeting")
     try:
         if req.target_file:
             res = await run_docs_qa_agent(

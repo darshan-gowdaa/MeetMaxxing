@@ -185,7 +185,7 @@ async def run_memory_agent(
         valid_m_ids = [m for m in target_meeting_ids if m and m != "global"]
         if valid_m_ids:
             transcript_results = await asyncio.gather(
-                *[get_full_transcript(m) for m in valid_m_ids],
+                *[get_full_transcript(m, org_id=org_id) for m in valid_m_ids],
                 return_exceptions=True,
             )
             for m_id, utterances in zip(valid_m_ids, transcript_results):

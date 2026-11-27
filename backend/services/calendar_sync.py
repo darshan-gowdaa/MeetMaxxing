@@ -9,6 +9,8 @@ import hashlib
 import hmac
 import json
 import logging
+import secrets
+import time
 import urllib.parse
 
 from fastapi import HTTPException, Request
@@ -17,6 +19,7 @@ from pydantic import BaseModel, Field
 
 from ..core.config import settings
 from ..core.database import get_meeting_record
+from ..core.redis_client import consume_pending_oauth_grant, store_pending_oauth_grant
 
 DEFAULT_CALENDAR_PREFERENCES = {
     "auto_schedule_followups": True,
@@ -137,36 +140,91 @@ def resolve_redirect_uri(
     )
 
 
+def _sanitize_frontend_origin(origin: str | None) -> str:
+    """Validate OAuth return origin against strict allowlist; prevents open redirect."""
+    default_parsed = urllib.parse.urlparse(
+        settings.FRONTEND_URL or "https://meetmaxxing.vercel.app"
+    )
+    default_origin = (
+        f"{default_parsed.scheme}://{default_parsed.netloc}".rstrip("/")
+        if default_parsed.scheme and default_parsed.netloc
+        else "https://meetmaxxing.vercel.app"
+    )
+
+    allowed = {"https://meetmaxxing.vercel.app", default_origin}
+    if settings.ENVIRONMENT not in ("production", "prod"):
+        allowed.update({"http://localhost:3000", "http://127.0.0.1:3000"})
+
+    if not origin:
+        return default_origin
+    parsed = urllib.parse.urlparse(origin.strip())
+    candidate = (
+        f"{parsed.scheme.lower()}://{parsed.netloc.lower()}".rstrip("/")
+        if parsed.scheme and parsed.netloc
+        else ""
+    )
+    if candidate in allowed:
+        return candidate
+    if (
+        parsed.scheme.lower() == "https"
+        and parsed.netloc.lower().startswith("meetmaxxing-")
+        and parsed.netloc.lower().endswith(".vercel.app")
+    ):
+        return candidate
+    return default_origin
+
+
+def _compute_state_sig(
+    user_id: str,
+    redirect_uri: str,
+    frontend_origin: str,
+    nonce: str,
+    exp: int,
+) -> str:
+    key = (settings.APP_SECRET_KEY or "fallback-secret").encode()
+    msg = f"{user_id}:{redirect_uri}:{frontend_origin}:{nonce}:{exp}".encode()
+    return hmac.new(key, msg, hashlib.sha256).hexdigest()[:32]
+
+
 def decode_state(state: str) -> dict:
-    """Parse OAuth state parameter into a dict with user_id, redirect_uri, and frontend_origin."""
+    """Verify HMAC-signed, non-expired OAuth state parameter and return its dict."""
     if not state:
         return {}
     try:
         padded = state + "=" * (-len(state) % 4)
         decoded = base64.urlsafe_b64decode(padded.encode()).decode("utf-8")
-        try:
-            payload = json.loads(decoded)
-            if isinstance(payload, dict):
-                if "sig" in payload:
-                    key = (settings.APP_SECRET_KEY or "fallback-secret").encode()
-                    expected = hmac.new(
-                        key,
-                        f"{payload.get('user_id')}:{payload.get('redirect_uri')}".encode(),
-                        hashlib.sha256,
-                    ).hexdigest()[:16]
-                    if not hmac.compare_digest(payload["sig"], expected):
-                        logging.warning(
-                            "OAuth state HMAC signature mismatch — possible tampering"
-                        )
-                        return {}
-                return payload
-        except Exception:
-            pass
-        if decoded:
-            return {"user_id": decoded}
+        payload = json.loads(decoded)
+        if not isinstance(payload, dict):
+            return {}
+        sig = payload.get("sig")
+        user_id = payload.get("user_id")
+        redirect_uri = payload.get("redirect_uri")
+        frontend_origin = payload.get("frontend_origin")
+        nonce = payload.get("nonce")
+        exp = payload.get("exp")
+        if (
+            not isinstance(sig, str)
+            or not isinstance(user_id, str)
+            or not user_id
+            or not isinstance(redirect_uri, str)
+            or not isinstance(frontend_origin, str)
+            or not isinstance(nonce, str)
+            or not isinstance(exp, int)
+        ):
+            return {}
+        if exp < int(time.time()):
+            logging.warning("OAuth state expired")
+            return {}
+        expected = _compute_state_sig(
+            user_id, redirect_uri, frontend_origin, nonce, exp
+        )
+        if not hmac.compare_digest(sig, expected):
+            logging.warning("OAuth state HMAC signature mismatch — possible tampering")
+            return {}
+        payload["frontend_origin"] = _sanitize_frontend_origin(frontend_origin)
+        return payload
     except Exception:
-        pass
-    return {"user_id": state}
+        return {}
 
 
 def get_oauth_diagnostics(request: Request) -> dict:
@@ -202,30 +260,29 @@ def prepare_calendar_auth(
     redirect_uri: str | None = None,
     frontend_origin: str | None = None,
 ) -> tuple[str, str]:
-    """Prepare state payload and effective redirect uri for Google OAuth."""
+    """Prepare signed state payload and effective redirect uri for Google OAuth."""
     effective_redirect_uri = resolve_redirect_uri(request, redirect_uri)
-    effective_frontend = (
+    raw_frontend = (
         frontend_origin
         or request.headers.get("origin")
         or request.headers.get("referer")
         or settings.FRONTEND_URL
         or "https://meetmaxxing.vercel.app"
     )
-    parsed_frontend = urllib.parse.urlparse(effective_frontend)
-    if parsed_frontend.scheme and parsed_frontend.netloc:
-        effective_frontend = f"{parsed_frontend.scheme}://{parsed_frontend.netloc}"
+    effective_frontend = _sanitize_frontend_origin(raw_frontend)
+    nonce = secrets.token_urlsafe(16)
+    exp = int(time.time()) + 600
 
     state_dict = {
         "user_id": user_id,
         "redirect_uri": effective_redirect_uri,
         "frontend_origin": effective_frontend,
+        "nonce": nonce,
+        "exp": exp,
+        "sig": _compute_state_sig(
+            user_id, effective_redirect_uri, effective_frontend, nonce, exp
+        ),
     }
-    key = (settings.APP_SECRET_KEY or "fallback-secret").encode()
-    state_dict["sig"] = hmac.new(
-        key,
-        f"{user_id}:{effective_redirect_uri}".encode(),
-        hashlib.sha256,
-    ).hexdigest()[:16]
 
     state_payload = json.dumps(state_dict)
     state = base64.urlsafe_b64encode(state_payload.encode()).decode()
@@ -240,15 +297,11 @@ async def handle_calendar_callback(
     supabase,
     exchange_fn,
 ) -> RedirectResponse | dict:
-    """Exchange code for OAuth tokens, persist credentials, and redirect browser."""
+    """Verify signed state, exchange code for tokens, and stage grant for authenticated finalization."""
     state_data = decode_state(state)
     user_id = state_data.get("user_id")
     stored_redirect = state_data.get("redirect_uri") or resolve_redirect_uri(request)
-    frontend_origin = (
-        state_data.get("frontend_origin")
-        or settings.FRONTEND_URL
-        or "https://meetmaxxing.vercel.app"
-    ).rstrip("/")
+    frontend_origin = _sanitize_frontend_origin(state_data.get("frontend_origin"))
 
     accept = request.headers.get("accept", "")
     is_browser = "text/html" in accept
@@ -261,6 +314,17 @@ async def handle_calendar_callback(
                 status_code=302,
             )
         raise HTTPException(status_code=400, detail=f"Google OAuth error: {error}")
+
+    if not user_id:
+        logging.warning(
+            "Google OAuth callback rejected invalid or missing signed state"
+        )
+        if is_browser:
+            return RedirectResponse(
+                url=f"{frontend_origin}/settings/integrations/google-calendar?calendar_error=invalid_state",
+                status_code=302,
+            )
+        raise HTTPException(status_code=400, detail="Invalid or expired OAuth state")
 
     if not code:
         if is_browser:
@@ -292,31 +356,47 @@ async def handle_calendar_callback(
             detail=f"Calendar auth failed. Please try again or check your credentials: {e}",
         )
 
-    if user_id:
-        try:
-            tokens_to_store = dict(tokens)
-            tokens_to_store.setdefault("last_synced_at", datetime.now(UTC).isoformat())
-            await asyncio.to_thread(
-                lambda: (
-                    supabase.table("users")
-                    .update({"calendar_token": tokens_to_store})
-                    .eq("id", user_id)
-                    .execute()
-                )
-            )
-        except Exception as e:
-            logging.error(f"Failed to persist calendar_token for user {user_id}: {e}")
+    tokens_to_store = dict(tokens)
+    tokens_to_store.setdefault("last_synced_at", datetime.now(UTC).isoformat())
+    grant_id = secrets.token_urlsafe(24)
+    await store_pending_oauth_grant(
+        grant_id, {"user_id": user_id, "tokens": tokens_to_store}, ttl=180
+    )
 
     if is_browser:
         return RedirectResponse(
-            url=f"{frontend_origin}/settings/integrations/google-calendar?calendar=connected",
+            url=f"{frontend_origin}/settings/integrations/google-calendar?calendar=pending&grant={urllib.parse.quote(grant_id)}",
             status_code=302,
         )
 
     return {
+        "status": "pending",
+        "grant_id": grant_id,
+        "message": "Call POST /calendar/finalize with Authorization header to complete binding",
+    }
+
+
+async def finalize_calendar_auth(grant_id: str, user: dict, supabase) -> dict:
+    """Bind pending Google OAuth tokens only after verifying authenticated user matches state owner."""
+    grant = await consume_pending_oauth_grant(grant_id)
+    if not grant:
+        raise HTTPException(status_code=400, detail="Invalid or expired OAuth grant")
+    if grant.get("user_id") != user.get("user_id"):
+        raise HTTPException(status_code=403, detail="OAuth session user mismatch")
+
+    tokens_to_store = grant.get("tokens") or {}
+    await asyncio.to_thread(
+        lambda: (
+            supabase.table("users")
+            .update({"calendar_token": tokens_to_store})
+            .eq("id", user["user_id"])
+            .execute()
+        )
+    )
+    return {
         "status": "connected",
         "message": "Google Calendar connected successfully",
-        "token_preview": {"has_refresh": bool(tokens.get("refresh_token"))},
+        "token_preview": {"has_refresh": bool(tokens_to_store.get("refresh_token"))},
     }
 
 

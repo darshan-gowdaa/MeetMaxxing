@@ -255,13 +255,32 @@ def persist_user_settings(supabase, user_id: str, updates: dict) -> dict:
         new_notifs["avatar_url"] = str(updates["avatar_url"] or "")
 
     if "integrations" in updates and isinstance(updates["integrations"], dict):
+        import urllib.parse
+
         existing_intg = {}
         if isinstance(new_notifs.get("integrations"), dict):
             existing_intg.update(new_notifs["integrations"])
         intg_updates = updates["integrations"]
         for ik in ["zoom_webhook", "slack_webhook", "notion_api_key", "notion_db_id"]:
             if ik in intg_updates:
-                existing_intg[ik] = str(intg_updates[ik] or "")
+                val = str(intg_updates[ik] or "").strip()
+                if ik == "slack_webhook" and val:
+                    parsed = urllib.parse.urlparse(val)
+                    if parsed.scheme != "https" or parsed.netloc != "hooks.slack.com":
+                        raise HTTPException(
+                            status_code=400,
+                            detail="Slack webhook must use https://hooks.slack.com/",
+                        )
+                elif ik == "zoom_webhook" and val:
+                    parsed = urllib.parse.urlparse(val)
+                    if parsed.scheme != "https" or not (
+                        parsed.netloc == "zoom.us" or parsed.netloc.endswith(".zoom.us")
+                    ):
+                        raise HTTPException(
+                            status_code=400,
+                            detail="Zoom webhook must use an https://*.zoom.us/ URL",
+                        )
+                existing_intg[ik] = val
         if "notion_database_id" in intg_updates and "notion_db_id" not in intg_updates:
             existing_intg["notion_db_id"] = str(
                 intg_updates["notion_database_id"] or ""

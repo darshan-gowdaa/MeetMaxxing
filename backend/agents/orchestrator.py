@@ -27,6 +27,7 @@ async def dispatch(trigger: AgentTrigger, payload: dict) -> dict:
                 attendees=payload.get("attendees", []),
                 utterances=payload.get("utterances"),
                 user_id=payload.get("user_id", ""),
+                org_id=payload.get("org_id"),
                 summary_style=payload.get("summary_style", "concise"),
                 language=payload.get("language", "en"),
                 extract_actions=payload.get("extract_actions", True),
@@ -47,6 +48,7 @@ async def dispatch(trigger: AgentTrigger, payload: dict) -> dict:
                 meeting_id=payload.get("meeting_id", ""),
                 force=payload.get("force", False),
                 user_id=payload.get("user_id", ""),
+                org_id=payload.get("org_id"),
             )
         elif trigger == AgentTrigger.SEND_EMAIL:
             from .email_agent import run_email_agent

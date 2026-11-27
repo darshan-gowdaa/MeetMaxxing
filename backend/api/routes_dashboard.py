@@ -216,11 +216,22 @@ async def suggest_meeting_title(
     """Generate intelligent meeting titles from meeting summary and discussion context."""
     supabase = get_supabase_admin()
     user_org_id = user.get("org_id") if isinstance(user, dict) else None
+    user_id = user.get("user_id") if isinstance(user, dict) else None
     meeting = (
         get_meeting_record(supabase, meeting_id, user_org_id) if user_org_id else None
     )
     if not meeting:
-        meeting = get_meeting_record(supabase, meeting_id)
+        # Reject cross-tenant DB reads explicitly rather than leaking another org's summary
+        unscoped = get_meeting_record(supabase, meeting_id)
+        if unscoped:
+            m_org = unscoped.get("org_id")
+            m_user = unscoped.get("user_id")
+            if (user_org_id and m_org == user_org_id) or (
+                user_id and m_user == user_id
+            ):
+                meeting = unscoped
+            else:
+                raise HTTPException(status_code=403, detail="Access denied to meeting")
 
     payload_data = payload if isinstance(payload, dict) else {}
     has_payload_context = bool(

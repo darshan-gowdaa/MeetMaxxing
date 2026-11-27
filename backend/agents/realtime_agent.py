@@ -69,9 +69,12 @@ async def run_realtime_agent(
     context: optional dict with meeting title, attendees, agenda for richer suggestions.
     """
     user_id = user_id or (context or {}).get("user_id")
+    org_id = (context or {}).get("org_id") or None
+    cache_key = f"{org_id}:{meeting_id}" if org_id else meeting_id
     raw_chunks = await get_transcript_window(
         meeting_id,
         last_n=settings.REALTIME_WINDOW_MINUTES * 20,
+        org_id=org_id,
     )
     # Prefer DOM caption chunks; if none, use audio-transcribed chunks as fallback
     dom_chunks = [c for c in raw_chunks if c.get("source") != "audio"]
@@ -82,7 +85,7 @@ async def run_realtime_agent(
         try:
             from ..core.database import get_meeting_record, get_supabase_admin
 
-            m_rec = get_meeting_record(get_supabase_admin(), meeting_id)
+            m_rec = get_meeting_record(get_supabase_admin(), meeting_id, org_id)
             if m_rec and m_rec.get("transcript_data"):
                 chunks = list(m_rec.get("transcript_data") or [])
         except Exception:
@@ -106,25 +109,23 @@ async def run_realtime_agent(
         }
 
     now = time.time()
-    last_time = _last_call_times.get(meeting_id, 0.0)
-    last_count = _last_chunk_counts.get(meeting_id, 0)
+    last_time = _last_call_times.get(cache_key, 0.0)
+    last_count = _last_chunk_counts.get(cache_key, 0)
 
     if len(chunks) == last_count:
-        _consecutive_unchanged[meeting_id] = (
-            _consecutive_unchanged.get(meeting_id, 0) + 1
-        )
+        _consecutive_unchanged[cache_key] = _consecutive_unchanged.get(cache_key, 0) + 1
     else:
-        _consecutive_unchanged[meeting_id] = 0
+        _consecutive_unchanged[cache_key] = 0
 
-    unchanged_count = _consecutive_unchanged.get(meeting_id, 0)
+    unchanged_count = _consecutive_unchanged.get(cache_key, 0)
     adaptive_delay = 45.0 if unchanged_count >= 3 else 28.0
 
     if not force and (now - last_time < adaptive_delay or len(chunks) == last_count):
-        if meeting_id in _last_results:
-            return _last_results[meeting_id]
+        if cache_key in _last_results:
+            return _last_results[cache_key]
     if force and (now - last_time < 6.0):
-        if meeting_id in _last_results:
-            return _last_results[meeting_id]
+        if cache_key in _last_results:
+            return _last_results[cache_key]
 
     transcript_text = _format_window(chunks)
 
@@ -185,8 +186,8 @@ async def run_realtime_agent(
         result["powered_by"] = powered_by
     except Exception as e:
         logger.error("[Realtime Agent] LLM failed: {}", e)
-        if meeting_id in _last_results and _last_results[meeting_id].get("suggestions"):
-            return _last_results[meeting_id]
+        if cache_key in _last_results and _last_results[cache_key].get("suggestions"):
+            return _last_results[cache_key]
         return {
             "meeting_id": meeting_id,
             "error": "AI temporarily unavailable. Insights will auto-refresh shortly.",
@@ -234,7 +235,7 @@ async def run_realtime_agent(
         "transcript_chunks": len(chunks),
         "powered_by": result.get("powered_by", "Unknown API"),
     }
-    _last_call_times[meeting_id] = now
-    _last_chunk_counts[meeting_id] = len(chunks)
-    _last_results[meeting_id] = res
+    _last_call_times[cache_key] = now
+    _last_chunk_counts[cache_key] = len(chunks)
+    _last_results[cache_key] = res
     return res

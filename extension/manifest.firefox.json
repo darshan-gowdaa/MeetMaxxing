@@ -54,6 +54,7 @@
       "48": "assets/icons/icon48.png"
     }
   },
+  "content_security_policy": "script-src 'self'; object-src 'self'; frame-ancestors https://meet.google.com;",
   "web_accessible_resources": [
     "assets/*",
     "styles/*",

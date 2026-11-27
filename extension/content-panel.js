@@ -131,8 +131,8 @@ function tryInjectPanel() {
       const collapsed = panel.classList.contains('mm-collapsed');
       applyMeetShift(collapsed);
     }
-  } else if (panel) {
-    // Not in a call room — hide panel and undo Meet shift
+  } else if (panel && panel.dataset.userOpened !== 'true') {
+    // Not in a call room — hide panel unless explicitly opened via toolbar icon
     panel.style.display = 'none';
     applyMeetShift(true);
   }
@@ -146,8 +146,11 @@ runtimeAPI?.runtime?.onMessage?.addListener((msg, sender, sendResponse) => {
       injectMeetMaxxingPanel();
       panel = document.getElementById('mm-panel-root');
     }
-    // Ensure panel is visible (not display:none)
-    if (panel) panel.style.removeProperty('display');
+    // Ensure panel is visible (not display:none) and mark explicitly opened
+    if (panel) {
+      panel.style.removeProperty('display');
+      panel.dataset.userOpened = 'true';
+    }
 
     if (typeof window.__mm_togglePanel === 'function') {
       window.__mm_togglePanel(msg.type === 'TOGGLE_PANEL_OPEN' ? false : undefined);

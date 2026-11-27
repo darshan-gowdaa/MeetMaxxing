@@ -5,7 +5,7 @@ Google Calendar OAuth flow + direct-link endpoints.
 import inspect
 import logging
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Body, Depends, HTTPException, Request
 from fastapi.responses import RedirectResponse
 
 from ..core.auth import get_current_user
@@ -22,6 +22,7 @@ from ..services.calendar_sync import (
     CalendarPreferencesRequest,
     build_add_url_response,
     disconnect_user_calendar,
+    finalize_calendar_auth,
     get_oauth_diagnostics,
     get_user_calendar_status,
     handle_calendar_callback,
@@ -107,6 +108,19 @@ async def calendar_callback(
         supabase=supabase,
         exchange_fn=exchange_calendar_code,
     )
+
+
+@router.post("/finalize")
+async def calendar_finalize(
+    payload: dict = Body(...),
+    user: dict = Depends(get_current_user),
+):
+    """Complete OAuth binding after verifying authenticated user matches state owner."""
+    grant_id = str(payload.get("grant_id") or "").strip()
+    if not grant_id:
+        raise HTTPException(status_code=400, detail="Missing grant_id")
+    supabase = get_supabase_admin()
+    return await finalize_calendar_auth(grant_id, user, supabase)
 
 
 # ── GET /calendar/status ──────────────────────────────────────────────────────

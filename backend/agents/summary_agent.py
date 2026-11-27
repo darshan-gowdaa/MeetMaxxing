@@ -150,6 +150,7 @@ async def run_summary_agent(
     attendees: list[str] | None = None,
     utterances: list[dict] | None = None,
     user_id: str | None = None,
+    org_id: str | None = None,
     summary_style: str = "concise",
     language: str = "en",
     extract_actions: bool = True,
@@ -159,7 +160,7 @@ async def run_summary_agent(
     Returns raw output; Lyzr guardrail validation happens in guardrails.py before persistence.
     """
     if not utterances:
-        utterances = await get_full_transcript(meeting_id)
+        utterances = await get_full_transcript(meeting_id, org_id=org_id)
 
     transcript_text = _format_full_transcript(utterances)
     attendee_str = ", ".join(attendees or []) or "Unknown"
