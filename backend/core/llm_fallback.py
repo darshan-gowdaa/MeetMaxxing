@@ -1,8 +1,10 @@
 import asyncio
 import json
+import time
 from typing import Any
 
 import httpx
+from cachetools import TTLCache
 from loguru import logger
 
 from .config import settings
@@ -13,6 +15,20 @@ _http_client: httpx.AsyncClient | None = None
 _http_client_loop: asyncio.AbstractEventLoop | None = None
 _gemini_client: Any = None
 _gemini_client_key: str = ""
+_DISCOVERED_MODELS_CACHE: TTLCache[str, list[str]] = TTLCache(maxsize=16, ttl=600.0)
+_openrouter_credits_low_until: float = 0.0
+
+_NON_CHAT_TOKENS = (
+    "whisper",
+    "orpheus",
+    "tts",
+    "guard",
+    "safeguard",
+    "embed",
+    "moderation",
+    "image",
+    "vision-preview",
+)
 
 
 def get_http_client() -> httpx.AsyncClient:
@@ -38,7 +54,47 @@ def _is_placeholder(key: str) -> bool:
     ]
 
 
-async def _call_openai_compat(
+async def _discover_groq_models(http_client: httpx.AsyncClient, key: str) -> list[str]:
+    """Query enabled Groq models for the active key and return chat-capable IDs."""
+    cache_key = f"groq:{hash(key.strip())}"
+    cached = _DISCOVERED_MODELS_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+    preferred = [
+        "openai/gpt-oss-120b",
+        "openai/gpt-oss-20b",
+        "llama-3.3-70b-versatile",
+        "llama-3.1-8b-instant",
+        "qwen/qwen3.8-27b",
+        "allam-2-7b",
+    ]
+    try:
+        res = await http_client.get(
+            "https://api.groq.com/openai/v1/models",
+            headers={"Authorization": f"Bearer {key.strip()}"},
+            timeout=4.0,
+        )
+        if res.status_code == 200:
+            raw = res.json().get("data", [])
+            active = [
+                m["id"]
+                for m in raw
+                if isinstance(m, dict)
+                and m.get("id")
+                and not any(tok in m["id"].lower() for tok in _NON_CHAT_TOKENS)
+            ]
+            if active:
+                ordered = [m for m in preferred if m in active]
+                ordered.extend(m for m in active if m not in ordered)
+                result = ordered[:4]
+                _DISCOVERED_MODELS_CACHE[cache_key] = result
+                return result
+    except Exception as e:
+        logger.debug("[LLM Fallback] Groq model discovery failed: {}", e)
+    return ["openai/gpt-oss-20b", "openai/gpt-oss-120b", "qwen/qwen3.8-27b"]
+
+
+async def _call_openai_compat_detailed(
     http_client: httpx.AsyncClient,
     url: str,
     key: str,
@@ -50,7 +106,7 @@ async def _call_openai_compat(
     extra_headers: dict | None = None,
     provider: str = "",
     timeout: float = 8.0,
-) -> str | None:
+) -> tuple[str | None, int | None, str | None]:
     # helper for apis that follow the openai chat completion format
     payload: dict[str, Any] = {
         "model": model,
@@ -76,7 +132,12 @@ async def _call_openai_compat(
             text = (
                 res.json().get("choices", [{}])[0].get("message", {}).get("content", "")
             )
-            return text.strip() if text else None
+            return (
+                (text.strip() if text else None),
+                200,
+                (None if text and text.strip() else "Empty completion"),
+            )
+        err_preview = res.text[:150]
         if res.status_code == 429:
             rate_limiter.record_failure(provider)
             logger.warning("[LLM Fallback] {} rate limited (429)", provider)
@@ -85,11 +146,41 @@ async def _call_openai_compat(
                 "[LLM Fallback] {} error {}: {}",
                 provider,
                 res.status_code,
-                res.text[:150],
+                err_preview,
             )
+        return None, res.status_code, f"HTTP {res.status_code}: {err_preview}"
     except Exception as e:
         logger.warning("[LLM Fallback] {} network error: {}", provider, e)
-    return None
+        return None, None, f"{type(e).__name__}: {e}"
+
+
+async def _call_openai_compat(
+    http_client: httpx.AsyncClient,
+    url: str,
+    key: str,
+    model: str,
+    messages: list[dict],
+    temperature: float,
+    max_tokens: int,
+    response_format_json: bool,
+    extra_headers: dict | None = None,
+    provider: str = "",
+    timeout: float = 8.0,
+) -> str | None:
+    text, _, _ = await _call_openai_compat_detailed(
+        http_client,
+        url,
+        key,
+        model,
+        messages,
+        temperature,
+        max_tokens,
+        response_format_json,
+        extra_headers=extra_headers,
+        provider=provider,
+        timeout=timeout,
+    )
+    return text
 
 
 def _build_messages(system_instruction: str, prompt: str) -> list[dict]:
@@ -196,9 +287,15 @@ async def generate_content_with_fallback(
             if response_format_json:
                 config_kwargs["response_mime_type"] = "application/json"
 
-            gemini_models = [settings.GEMINI_FLASH_MODEL]
-            if "2.5" in settings.GEMINI_FLASH_MODEL:
-                gemini_models.append("gemini-2.0-flash")
+            gemini_models = list(
+                dict.fromkeys(
+                    [
+                        settings.GEMINI_FLASH_MODEL,
+                        "gemini-flash-lite-latest",
+                        "gemini-flash-latest",
+                    ]
+                )
+            )
 
             for g_model in gemini_models:
                 try:
@@ -211,7 +308,7 @@ async def generate_content_with_fallback(
                                     **config_kwargs
                                 ),
                             ),
-                            timeout=5.0,
+                            timeout=10.0,
                         )
                     except (RuntimeError, NotImplementedError) as re:
                         if "event loop" in str(re).lower():
@@ -227,7 +324,7 @@ async def generate_content_with_fallback(
                                         ),
                                     ),
                                 ),
-                                timeout=5.0,
+                                timeout=10.0,
                             )
                         else:
                             raise
@@ -237,68 +334,102 @@ async def generate_content_with_fallback(
                             response.text.strip(),
                             f"MeetMaxxing AI (Gemini - {g_model})",
                         )
+                    errors.append(f"Gemini ({g_model}): empty response")
                 except Exception as inner_e:
+                    err_desc = f"{type(inner_e).__name__}: {str(inner_e)[:150] or type(inner_e).__name__}"
+                    errors.append(f"Gemini ({g_model}): {err_desc}")
+                    logger.warning(
+                        "[LLM Fallback] Gemini ({}) failed: {}", g_model, err_desc
+                    )
                     if "429" in str(inner_e) or "RESOURCE_EXHAUSTED" in str(inner_e):
                         rate_limiter.record_failure("gemini", is_quota=True)
                         break
                     continue
         except Exception as e:
-            errors.append(f"Gemini: {e}")
+            errors.append(f"Gemini: {type(e).__name__}: {e}")
             if "429" in str(e) or "RESOURCE_EXHAUSTED" in str(e):
                 rate_limiter.record_failure("gemini", is_quota=True)
             logger.debug("[LLM Fallback] Gemini failed: {}", e)
     else:
         errors.append("Gemini: skipped (no key or degraded)")
 
-    # 2. OpenRouter (rock solid, fast response times)
+    # 2. OpenRouter (paid models when funded, automatic :free fallback on 402/low balance)
+    global _openrouter_credits_low_until
     openrouter_key = settings.OPENROUTER_API_KEY
     if not _is_placeholder(openrouter_key) and await rate_limiter.acquire(
         "openrouter", wait=False
     ):
-        openrouter_models = [
+        paid_models = [
             "google/gemini-2.5-flash",
             "meta-llama/llama-3.3-70b-instruct",
             "deepseek/deepseek-chat",
         ]
+        free_models = [
+            "openrouter/free",
+            "google/gemma-4-26b-a4b-it:free",
+            "google/gemma-4-31b-it:free",
+        ]
+        openrouter_models = (
+            free_models
+            if time.time() < _openrouter_credits_low_until
+            else paid_models + free_models
+        )
+        or_headers = {
+            "HTTP-Referer": "https://meetmaxxing.vercel.app",
+            "X-Title": "MeetMaxxing",
+        }
+        or_msgs = _build_messages(system_instruction, prompt)
         for m in openrouter_models:
+            if (
+                time.time() < _openrouter_credits_low_until
+                and not m.endswith(":free")
+                and m != "openrouter/free"
+            ):
+                continue
             try:
-                text = await _call_openai_compat(
+                use_json_fmt = (
+                    response_format_json
+                    and not m.endswith(":free")
+                    and m != "openrouter/free"
+                )
+                text, status_code, err_detail = await _call_openai_compat_detailed(
                     http_client,
                     "https://openrouter.ai/api/v1/chat/completions",
                     openrouter_key,
                     m,
-                    _build_messages(system_instruction, prompt),
+                    or_msgs,
                     temperature,
                     max_tokens,
-                    response_format_json,
-                    extra_headers={
-                        "HTTP-Referer": "https://meetmaxxing.vercel.app",
-                        "X-Title": "MeetMaxxing",
-                    },
+                    use_json_fmt,
+                    extra_headers=or_headers,
                     provider="openrouter",
-                    timeout=6.0,
+                    timeout=8.0,
                 )
                 if text:
                     rate_limiter.record_success("openrouter")
                     return await _cache_and_return(
                         text, f"MeetMaxxing AI (OpenRouter - {m})"
                     )
+                if err_detail:
+                    errors.append(f"OpenRouter ({m}): {err_detail}")
+                if status_code == 402:
+                    _openrouter_credits_low_until = time.time() + 3600.0
+                    # Jump straight to free models instead of burning repeated 402 calls
+                    if not m.endswith(":free") and m != "openrouter/free":
+                        continue
             except Exception as e:
                 errors.append(f"OpenRouter ({m}): {e}")
         rate_limiter.record_failure("openrouter")
     else:
         errors.append("OpenRouter: skipped (no key or degraded)")
 
-    # 3. Groq (high speed inference)
+    # 3. Groq (high speed inference using active enabled chat models)
     groq_key = settings.GROQ_API_KEY
     if not _is_placeholder(groq_key) and await rate_limiter.acquire("groq", wait=False):
-        groq_models = [
-            "llama-3.3-70b-versatile",
-            "llama-3.1-8b-instant",
-        ]
+        groq_models = await _discover_groq_models(http_client, groq_key)
         for m in groq_models:
             try:
-                text = await _call_openai_compat(
+                text, _, err_detail = await _call_openai_compat_detailed(
                     http_client,
                     "https://api.groq.com/openai/v1/chat/completions",
                     groq_key,
@@ -308,11 +439,13 @@ async def generate_content_with_fallback(
                     max_tokens,
                     response_format_json,
                     provider="groq",
-                    timeout=5.0,
+                    timeout=6.0,
                 )
                 if text:
                     rate_limiter.record_success("groq")
                     return await _cache_and_return(text, f"MeetMaxxing AI (Groq - {m})")
+                if err_detail:
+                    errors.append(f"Groq ({m}): {err_detail}")
             except Exception as e:
                 errors.append(f"Groq ({m}): {e}")
         rate_limiter.record_failure("groq")
@@ -326,7 +459,7 @@ async def generate_content_with_fallback(
     ):
         try:
             pplx_tokens = max(max_tokens, 30)
-            text = await _call_openai_compat(
+            text, status_code, err_detail = await _call_openai_compat_detailed(
                 http_client,
                 "https://api.perplexity.ai/chat/completions",
                 perplexity_key,
@@ -343,6 +476,12 @@ async def generate_content_with_fallback(
                 return await _cache_and_return(
                     text, "MeetMaxxing AI (Perplexity Sonar)"
                 )
+            if err_detail:
+                errors.append(f"Perplexity: {err_detail}")
+            is_quota_err = status_code in (401, 402, 429) or (
+                err_detail and "quota" in err_detail.lower()
+            )
+            rate_limiter.record_failure("perplexity", is_quota=bool(is_quota_err))
         except Exception as e:
             rate_limiter.record_failure("perplexity")
             errors.append(f"Perplexity: {e}")

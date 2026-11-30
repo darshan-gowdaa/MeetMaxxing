@@ -137,7 +137,7 @@ app.include_router(settings_router)
 app.include_router(settings_router, prefix="/api")
 
 
-@app.get("/health")
+@app.api_route("/health", methods=["GET", "HEAD"])
 async def health():
     return {"status": "ok", "service": "meetmaxxing-api", "version": APP_VERSION}
 
@@ -205,7 +205,7 @@ async def diagnostics(user: dict = Depends(get_current_user)):
     }
 
 
-@app.get("/")
+@app.api_route("/", methods=["GET", "HEAD"])
 async def root():
     return {
         "service": "MeetMaxxing API",

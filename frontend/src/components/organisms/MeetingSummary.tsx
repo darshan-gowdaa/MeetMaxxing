@@ -12,6 +12,7 @@ import {
 import type { Meeting } from "@/types";
 import { endMeeting, reprocessMeeting } from "@/lib/api";
 import { copyToClipboard } from "@/lib/clipboard";
+import { Md3LoadingIndicator } from "@/components/atoms/Md3Loading";
 
 interface MeetingSummaryProps {
   meeting: Meeting;
@@ -113,7 +114,11 @@ export default function MeetingSummary({ meeting }: MeetingSummaryProps) {
                 title="Regenerate summary"
                 aria-label="Regenerate summary"
               >
-                <RefreshCw className={`w-3.5 h-3.5 ${isForcing ? "animate-spin text-primary" : ""}`} />
+                {isForcing ? (
+                  <Md3LoadingIndicator size="xs" className="text-primary" />
+                ) : (
+                  <RefreshCw className="w-3.5 h-3.5" />
+                )}
                 <span className="hidden sm:inline">{isForcing ? "Processing..." : "Re-summarize"}</span>
               </button>
             </>

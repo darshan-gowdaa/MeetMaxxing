@@ -580,11 +580,11 @@ function GoogleCalendarContent() {
             disabled={calendarLoading || eventsLoading}
             className="p-2.5 rounded-full hover:bg-surface-container-high text-text-muted hover:text-text transition-colors cursor-pointer"
           >
-            <RiRefreshLine
-              className={`w-4 h-4 ${
-                calendarLoading || eventsLoading ? "animate-spin" : ""
-              }`}
-            />
+            {calendarLoading || eventsLoading ? (
+              <Md3LoadingIndicator size="xs" className="text-primary" />
+            ) : (
+              <RiRefreshLine className="w-4 h-4" />
+            )}
           </button>
         </div>
       </div>
@@ -650,9 +650,11 @@ function GoogleCalendarContent() {
               disabled={eventsLoading || !calendarConnected}
               className="rounded-full px-3.5 py-2 font-medium text-xs border border-outline-variant/20 hover:bg-surface-container-high text-text active:scale-[0.98] transition-all flex items-center gap-1.5 cursor-pointer disabled:opacity-40"
             >
-              <RiRefreshLine
-                className={`w-3.5 h-3.5 ${eventsLoading ? "animate-spin" : ""}`}
-              />
+              {eventsLoading ? (
+                <Md3LoadingIndicator size="xs" className="text-primary" />
+              ) : (
+                <RiRefreshLine className="w-3.5 h-3.5" />
+              )}
               Sync Now
             </button>
           </div>

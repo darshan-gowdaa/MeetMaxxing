@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { M3eLoadingIndicator } from "@m3e/react/loading-indicator";
 
 export interface Md3LoadingIndicatorProps {
-  size?: "sm" | "md" | "lg";
+  size?: "xs" | "sm" | "md" | "lg";
   variant?: "uncontained" | "contained";
   className?: string;
 }
@@ -26,7 +26,8 @@ export function Md3LoadingIndicator({
   }, []);
 
   const sizeMap = {
-    sm: 22,
+    xs: 18,
+    sm: 24,
     md: 38,
     lg: 48,
   };
@@ -52,8 +53,8 @@ export function Md3LoadingIndicator({
       style={{
         width: px,
         height: px,
-        // Map M3E token CSS variables to theme colors and size
-        ["--m3e-loading-indicator-size" as string]: `${px}px`,
+        // Map M3E token CSS variables to theme colors and active indicator size
+        ["--m3e-loading-indicator-active-indicator-size" as string]: `${px}px`,
         ["--m3e-loading-indicator-container-size" as string]: `${px}px`,
         ["--m3e-loading-indicator-active-indicator-color" as string]: "currentColor",
         ["--m3e-loading-indicator-contained-active-indicator-color" as string]: "currentColor",
@@ -65,7 +66,7 @@ export function Md3LoadingIndicator({
         style={{
           width: `${px}px`,
           height: `${px}px`,
-          ["--m3e-loading-indicator-size" as string]: `${px}px`,
+          ["--m3e-loading-indicator-active-indicator-size" as string]: `${px}px`,
           ["--m3e-loading-indicator-container-size" as string]: `${px}px`,
           ["--m3e-loading-indicator-active-indicator-color" as string]: "currentColor",
           ["--m3e-loading-indicator-contained-active-indicator-color" as string]: "currentColor",

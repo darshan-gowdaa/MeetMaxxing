@@ -1,5 +1,6 @@
 import hashlib
 import time
+import httpx
 from cachetools import TTLCache
 from fastapi import Depends, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -13,6 +14,29 @@ bearer_scheme = HTTPBearer(auto_error=False)
 _TOKEN_CACHE: TTLCache[str, tuple[float, dict]] = TTLCache(maxsize=512, ttl=60.0)
 _TOKEN_CACHE_TTL = 60.0  # seconds
 _TOKEN_CACHE_MAX = 512
+
+# JWKS cache for Supabase asymmetric tokens (ES256/RS256)
+_JWKS_CACHE: TTLCache[str, list[dict]] = TTLCache(maxsize=4, ttl=3600.0)
+
+
+async def _get_supabase_jwks(supabase_url: str) -> list[dict]:
+    base = (supabase_url or "").strip().rstrip("/")
+    if not base or "your-project" in base:
+        return []
+    cached = _JWKS_CACHE.get(base)
+    if cached is not None:
+        return cached
+    try:
+        async with httpx.AsyncClient(timeout=3.0) as client:
+            res = await client.get(f"{base}/auth/v1/.well-known/jwks.json")
+            if res.status_code == 200:
+                keys = res.json().get("keys") or []
+                if isinstance(keys, list) and keys:
+                    _JWKS_CACHE[base] = keys
+                    return keys
+    except Exception as e:
+        logger.debug("[Auth] Failed fetching Supabase JWKS: {}", type(e).__name__)
+    return []
 
 
 def _prune_token_cache() -> None:
@@ -40,11 +64,16 @@ async def get_user_from_token(token: str) -> dict:
     if cached and now < cached[0]:
         return cached[1]
 
-    # Fast path: locally verify JWT signature with SUPABASE_JWT_SECRET (0.05ms vs 250ms HTTP call)
+    # Fast path: locally verify JWT signature via HS256 secret or Supabase JWKS (ES256/RS256)
     from .config import settings
 
-    if settings.SUPABASE_JWT_SECRET:
-        try:
+    try:
+        header = jwt.get_unverified_header(token)
+        alg = str(header.get("alg") or "").upper()
+        kid = header.get("kid")
+        payload = None
+
+        if alg == "HS256" and settings.SUPABASE_JWT_SECRET:
             payload = jwt.decode(
                 token,
                 settings.SUPABASE_JWT_SECRET,
@@ -52,27 +81,39 @@ async def get_user_from_token(token: str) -> dict:
                 audience="authenticated",
                 options={"verify_aud": True},
             )
-            user_id = payload.get("sub")
-            if user_id:
-                org_id = payload.get("app_metadata", {}).get("org_id", user_id)
-                user_info = {
-                    "user_id": user_id,
-                    "org_id": org_id,
-                    "email": payload.get("email"),
-                }
-                exp_claim = payload.get("exp")
-                cache_ttl = (
-                    min(_TOKEN_CACHE_TTL, max(1.0, float(exp_claim) - now))
-                    if exp_claim
-                    else _TOKEN_CACHE_TTL
+        elif alg in ("ES256", "RS256", "EDDSA") and settings.SUPABASE_URL:
+            jwks = await _get_supabase_jwks(settings.SUPABASE_URL)
+            matching = next((k for k in jwks if (not kid or k.get("kid") == kid)), None)
+            if matching:
+                payload = jwt.decode(
+                    token,
+                    matching,
+                    algorithms=[alg],
+                    audience="authenticated",
+                    options={"verify_aud": True},
                 )
-                if cache_ttl >= 1.0:
-                    _TOKEN_CACHE[token_hash] = (now + cache_ttl, user_info)
-                return user_info
-        except jwt.ExpiredSignatureError:
-            raise HTTPException(status_code=401, detail="Token expired")
-        except Exception as e:
-            logger.debug("[Auth] Local JWT decode failed, trying remote: {}", e)
+
+        if isinstance(payload, dict) and payload.get("sub"):
+            user_id = payload["sub"]
+            org_id = (payload.get("app_metadata") or {}).get("org_id", user_id)
+            user_info = {
+                "user_id": user_id,
+                "org_id": org_id,
+                "email": payload.get("email"),
+            }
+            exp_claim = payload.get("exp")
+            cache_ttl = (
+                min(_TOKEN_CACHE_TTL, max(1.0, float(exp_claim) - now))
+                if exp_claim
+                else _TOKEN_CACHE_TTL
+            )
+            if cache_ttl >= 1.0:
+                _TOKEN_CACHE[token_hash] = (now + cache_ttl, user_info)
+            return user_info
+    except jwt.ExpiredSignatureError:
+        raise HTTPException(status_code=401, detail="Token expired")
+    except Exception as e:
+        logger.debug("[Auth] Local JWT decode failed, trying remote: {}", e)
 
     try:
         import asyncio

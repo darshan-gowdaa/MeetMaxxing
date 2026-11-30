@@ -3,6 +3,7 @@
 import { useState, useRef, useEffect } from "react";
 import { format } from "date-fns";
 import { motion, AnimatePresence, useReducedMotion } from "framer-motion";
+import { Md3LoadingIndicator } from "@/components/atoms/Md3Loading";
 import {
   RiCalendarLine,
   RiTimeLine,
@@ -288,7 +289,7 @@ export default function MeetingHeader({
     if (meeting.status === "processing") {
       return (
         <span className="inline-flex items-center gap-1.5 text-[11px] sm:text-[11.5px] font-semibold text-secondary bg-secondary-container/40 border border-secondary/30 rounded-full px-3 py-1">
-          <RiSparklingLine className="w-3.5 h-3.5 text-secondary animate-spin" aria-hidden="true" />
+          <Md3LoadingIndicator size="xs" className="text-secondary" />
           AI Processing Summary…
         </span>
       );

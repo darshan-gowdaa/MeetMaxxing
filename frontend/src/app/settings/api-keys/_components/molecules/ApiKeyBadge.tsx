@@ -10,6 +10,7 @@ import {
   RiTimeLine,
 } from "@remixicon/react";
 import { ApiKey } from "../../types";
+import { Md3LoadingIndicator } from "@/components/atoms/Md3Loading";
 
 export function ApiKeyBadge({
   apiKey: key,
@@ -132,10 +133,11 @@ export function ApiKeyBadge({
             className="w-7 h-7 flex items-center justify-center rounded-full hover:bg-surface-container-high dark:hover:bg-surface-container-highest transition-colors focus:outline-none"
             title="Check status"
           >
-            <RiRefreshLine
-              className={`w-4 h-4 ${key.status === "unchecked" ? "animate-spin" : ""}`}
-              aria-hidden="true"
-            />
+            {key.status === "unchecked" ? (
+              <Md3LoadingIndicator size="xs" className="text-current" />
+            ) : (
+              <RiRefreshLine className="w-4 h-4" aria-hidden="true" />
+            )}
           </button>
           <button
             type="button"

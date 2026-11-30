@@ -119,7 +119,11 @@ export default function EditDialog({
               disabled={suggesting || busy}
               className="inline-flex items-center gap-1.5 text-xs font-bold text-primary hover:text-on-primary-container hover:bg-primary-container/40 px-3 py-1 rounded-full transition-all cursor-pointer disabled:opacity-50"
             >
-              <RiSparklingLine className={`w-3.5 h-3.5 text-primary ${suggesting ? "animate-spin" : ""}`} />
+              {suggesting ? (
+                <Md3LoadingIndicator size="xs" className="text-primary" />
+              ) : (
+                <RiSparklingLine className="w-3.5 h-3.5 text-primary" />
+              )}
               <span>{suggesting ? "Analyzing summary..." : "Suggest with AI"}</span>
             </button>
           </div>
