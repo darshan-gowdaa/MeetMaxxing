@@ -13,7 +13,7 @@ import {
 import type { Meeting } from '@/types';
 
 export function useMeetingManager(id: string) {
-  const { session } = useAuth();
+  const { session, loading: authLoading } = useAuth();
   const token = session?.access_token;
   const [meeting, setMeeting] = useState<Meeting | null>(null);
   const [loading, setLoading] = useState(true);
@@ -23,17 +23,25 @@ export function useMeetingManager(id: string) {
   const [gmailState, setGmailState] = useState<"idle" | "loading" | "success" | "error">("idle");
   const [calendarState, setCalendarState] = useState<"idle" | "loading" | "success" | "error">("idle");
 
+  const isCalendarScheduled = (sr?: Meeting["scheduling_result"]) =>
+    Boolean(
+      sr &&
+        (sr.scheduled === true ||
+          (sr.status && ["success", "scheduled", "gcal_url_generated"].includes(sr.status)))
+    );
+
   const loadMeeting = useCallback(() => {
+    if (!token) return;
     setLoading(true);
     fetchMeeting(id, token)
       .then((data: Meeting) => {
+        if (!data) return;
         setMeeting(data);
         setActionItems(data.action_items || []);
         setErrorMsg("");
         setColdStart(false);
         if (data.email_result?.sent) setGmailState("success");
-        if (data.scheduling_result && ["success", "scheduled", "gcal_url_generated"].includes(data.scheduling_result.status))
-          setCalendarState("success");
+        if (isCalendarScheduled(data.scheduling_result)) setCalendarState("success");
       })
       .catch((err: Error) => {
         setColdStart(isColdStartError(err));
@@ -43,31 +51,37 @@ export function useMeetingManager(id: string) {
   }, [id, token]);
 
   useEffect(() => {
+    if (authLoading) return;
+    if (!token) {
+      setLoading(false);
+      return;
+    }
     const timeoutRef = { current: undefined as NodeJS.Timeout | undefined };
     let isMounted = true;
     
     const poll = async () => {
       try {
         const data = await fetchMeeting(id, token);
-        if (!isMounted) return;
+        if (!isMounted || !data) return;
         
         setMeeting(data);
         setActionItems(data.action_items || []);
         setErrorMsg("");
         setColdStart(false);
         if (data.email_result?.sent) setGmailState("success");
-        if (data.scheduling_result && ["success", "scheduled", "gcal_url_generated"].includes(data.scheduling_result.status))
-          setCalendarState("success");
+        if (isCalendarScheduled(data.scheduling_result)) setCalendarState("success");
 
         if (data.status === "active" || data.status === "processing") {
           timeoutRef.current = setTimeout(poll, 3000);
         }
       } catch (err: unknown) {
         if (!isMounted) return;
+        const msg = (err as Error).message || "Failed to fetch meeting from backend";
         setColdStart(isColdStartError(err));
-        setErrorMsg((err as Error).message || "Failed to fetch meeting from backend");
-        // Re-arm poll on transient errors so network hiccups or cold starts don't kill live updates
-        timeoutRef.current = setTimeout(poll, 6000);
+        setErrorMsg(msg);
+        if (!/\b(401|403|404)\b|not found|unauthorized|forbidden/i.test(msg)) {
+          timeoutRef.current = setTimeout(poll, 6000);
+        }
       } finally {
         if (isMounted) setLoading(false);
       }
@@ -80,7 +94,7 @@ export function useMeetingManager(id: string) {
       isMounted = false;
       if (timeoutRef.current) clearTimeout(timeoutRef.current);
     };
-  }, [id, token]);
+  }, [id, token, authLoading]);
 
   const toggleItemStatus = async (itemId: string) => {
     const item = actionItems.find((a) => a.id === itemId);
@@ -200,7 +214,7 @@ export function useMeetingManager(id: string) {
         const data = await res.json();
         setMeeting(prev => {
           if (!prev) return prev;
-          const prevRaw = prev.transcript_data.filter(c => (c as Record<string, unknown>).source !== "refined");
+          const prevRaw = (prev.transcript_data || []).filter(c => (c as Record<string, unknown>).source !== "refined");
           const incomingRaw = (data.transcript_data || []).filter((c: Record<string, unknown>) => c.source !== "refined");
           const refined = (data.transcript_data || []).filter((c: Record<string, unknown>) => c.source === "refined");
           

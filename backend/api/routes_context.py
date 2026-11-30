@@ -103,6 +103,8 @@ async def upload_context(
             "status": "success",
             "message": f"Successfully uploaded {file.filename} and processed {len(points)} chunks.",
         }
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Failed to process context upload: {e}")
         raise HTTPException(

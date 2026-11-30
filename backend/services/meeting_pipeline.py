@@ -303,36 +303,44 @@ async def run_end_pipeline(
 
         # save action items in a single batch
         if target_id:
-            _valid_priorities = {"high", "medium", "low"}
-            action_items_to_insert = []
-            for ai in final_summary.get("action_items") or []:
-                raw_priority = (ai.get("priority") or "medium").strip().lower()
-                priority = (
-                    raw_priority if raw_priority in _valid_priorities else "medium"
-                )
+            try:
+                _valid_priorities = {"high", "medium", "low"}
+                action_items_to_insert = []
+                for ai in final_summary.get("action_items") or []:
+                    if not isinstance(ai, dict):
+                        continue
+                    description = str(ai.get("text") or "").strip()
+                    if not description:
+                        continue
+                    raw_priority = str(ai.get("priority") or "medium").strip().lower()
+                    priority = (
+                        raw_priority if raw_priority in _valid_priorities else "medium"
+                    )
 
-                raw_due_date = ai.get("due_date")
-                due_date = (
-                    raw_due_date
-                    if raw_due_date
-                    and re.match(r"^\d{4}-\d{2}-\d{2}$", str(raw_due_date).strip())
-                    else None
-                )
+                    raw_due_date = ai.get("due_date")
+                    due_date = (
+                        raw_due_date
+                        if raw_due_date
+                        and re.match(r"^\d{4}-\d{2}-\d{2}$", str(raw_due_date).strip())
+                        else None
+                    )
 
-                action_items_to_insert.append(
-                    {
-                        "id": str(uuid.uuid4()),
-                        "meeting_id": target_id,
-                        "org_id": org_id,
-                        "description": ai.get("text", ""),
-                        "owner_name": ai.get("owner", "Unassigned"),
-                        "priority": priority,
-                        "due_date": due_date,
-                        "status": "open",
-                    }
-                )
-            if action_items_to_insert:
-                try:
+                    owner_name = (
+                        str(ai.get("owner") or "Unassigned").strip() or "Unassigned"
+                    )
+                    action_items_to_insert.append(
+                        {
+                            "id": str(uuid.uuid4()),
+                            "meeting_id": target_id,
+                            "org_id": org_id,
+                            "description": description,
+                            "owner_name": owner_name,
+                            "priority": priority,
+                            "due_date": due_date,
+                            "status": "open",
+                        }
+                    )
+                if action_items_to_insert:
                     await asyncio.to_thread(
                         lambda: (
                             supabase.table("action_items")
@@ -340,8 +348,8 @@ async def run_end_pipeline(
                             .execute()
                         )
                     )
-                except Exception as e:
-                    logger.error(f"Failed to batch insert action items: {e}")
+            except Exception as e:
+                logger.error(f"Failed to batch insert action items: {e}")
 
         canonical_meeting_id = target_id or meeting_id
 

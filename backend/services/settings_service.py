@@ -408,6 +408,35 @@ MAX_AVATAR_SIZE = 5 * 1024 * 1024  # 5MB
 ALLOWED_AVATAR_EXTENSIONS = {"png", "jpg", "jpeg", "webp"}
 
 
+async def _upload_avatar_file(supabase, user_id: str, file) -> str:
+    contents = await file.read()
+    if len(contents) > MAX_AVATAR_SIZE:
+        raise HTTPException(status_code=413, detail="Avatar file too large (max 5MB)")
+    filename = file.filename or "avatar.png"
+    ext = filename.split(".")[-1].lower() if "." in filename else "png"
+    if ext not in ALLOWED_AVATAR_EXTENSIONS:
+        raise HTTPException(
+            status_code=415,
+            detail="Invalid file type. Allowed: png, jpg, jpeg, webp",
+        )
+    destination_path = f"{user_id}-{int(datetime.now(UTC).timestamp())}.{ext}"
+    content_type_header = getattr(file, "content_type", None) or f"image/{ext}"
+    try:
+        storage_bucket = supabase.storage.from_("avatars")
+        storage_bucket.upload(
+            destination_path,
+            contents,
+            {"content-type": content_type_header, "upsert": "true"},
+        )
+        return storage_bucket.get_public_url(destination_path)
+    except Exception as upload_err:
+        logger.warning(f"[Avatar] Storage upload failed: {upload_err}")
+        supabase_url = getattr(supabase, "supabase_url", "https://supabase.co").rstrip(
+            "/"
+        )
+        return f"{supabase_url}/storage/v1/object/public/avatars/{destination_path}"
+
+
 async def process_avatar_request(supabase, user_id: str, request: Request) -> dict:
     """Update user avatar from JSON url or multipart file upload with validation."""
     content_type = request.headers.get("content-type", "")
@@ -428,40 +457,11 @@ async def process_avatar_request(supabase, user_id: str, request: Request) -> di
             form = await request.form()
             file = form.get("file") or form.get("avatar")
             if hasattr(file, "read") and hasattr(file, "filename") and file.filename:
-                contents = await file.read()
-                if len(contents) > MAX_AVATAR_SIZE:
-                    raise HTTPException(
-                        status_code=413, detail="Avatar file too large (max 5MB)"
-                    )
-                filename = file.filename or "avatar.png"
-                ext = filename.split(".")[-1].lower() if "." in filename else "png"
-                if ext not in ALLOWED_AVATAR_EXTENSIONS:
-                    raise HTTPException(
-                        status_code=415,
-                        detail="Invalid file type. Allowed: png, jpg, jpeg, webp",
-                    )
-                destination_path = (
-                    f"{user_id}-{int(datetime.now(UTC).timestamp())}.{ext}"
-                )
-                content_type_header = (
-                    getattr(file, "content_type", None) or f"image/{ext}"
-                )
-                try:
-                    storage_bucket = supabase.storage.from_("avatars")
-                    storage_bucket.upload(
-                        destination_path,
-                        contents,
-                        {"content-type": content_type_header, "upsert": "true"},
-                    )
-                    avatar_url = storage_bucket.get_public_url(destination_path)
-                except Exception as upload_err:
-                    logger.warning(f"[Avatar] Storage upload failed: {upload_err}")
-                    supabase_url = getattr(
-                        supabase, "supabase_url", "https://supabase.co"
-                    ).rstrip("/")
-                    avatar_url = f"{supabase_url}/storage/v1/object/public/avatars/{destination_path}"
+                avatar_url = await _upload_avatar_file(supabase, user_id, file)
             else:
                 avatar_url = form.get("avatar_url")
+        except HTTPException:
+            raise
         except Exception as e:
             raise HTTPException(status_code=400, detail=f"Invalid form data: {e}")
     else:
@@ -478,31 +478,11 @@ async def process_avatar_request(supabase, user_id: str, request: Request) -> di
                     and hasattr(file, "filename")
                     and file.filename
                 ):
-                    contents = await file.read()
-                    filename = file.filename or "avatar.png"
-                    ext = filename.split(".")[-1].lower() if "." in filename else "png"
-                    destination_path = (
-                        f"{user_id}-{int(datetime.now(UTC).timestamp())}.{ext}"
-                    )
-                    content_type_header = (
-                        getattr(file, "content_type", None) or f"image/{ext}"
-                    )
-                    try:
-                        storage_bucket = supabase.storage.from_("avatars")
-                        storage_bucket.upload(
-                            destination_path,
-                            contents,
-                            {"content-type": content_type_header, "upsert": "true"},
-                        )
-                        avatar_url = storage_bucket.get_public_url(destination_path)
-                    except Exception as upload_err:
-                        logger.warning(f"[Avatar] Storage upload failed: {upload_err}")
-                        supabase_url = getattr(
-                            supabase, "supabase_url", "https://supabase.co"
-                        ).rstrip("/")
-                        avatar_url = f"{supabase_url}/storage/v1/object/public/avatars/{destination_path}"
+                    avatar_url = await _upload_avatar_file(supabase, user_id, file)
                 else:
                     avatar_url = form.get("avatar_url")
+            except HTTPException:
+                raise
             except Exception:
                 avatar_url = None
 

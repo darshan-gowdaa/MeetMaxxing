@@ -11,20 +11,30 @@ from ..core.redis_client import append_transcript_chunk
 from ..core.utils import generate_meeting_title, is_valid_uuid
 
 
+def _safe_int(val, default: int = 0) -> int:
+    try:
+        return int(val if val is not None else default)
+    except (TypeError, ValueError):
+        return default
+
+
 def normalize_chunk(raw: dict) -> dict:
     """
     Normalize raw caption data from Chrome extension into
     consistent transcript chunk format.
     """
+    raw_speaker = raw.get("speaker")
+    speaker = (
+        str(raw_speaker).strip() if raw_speaker is not None else ""
+    ) or "Unknown Speaker"
+    raw_text = raw.get("text") or raw.get("utterance") or raw.get("raw_text") or ""
     return {
         "id": str(uuid.uuid4()),
-        "speaker": raw.get("speaker", "Unknown Speaker").strip(),
-        "text": (
-            raw.get("text") or raw.get("utterance") or raw.get("raw_text") or ""
-        ).strip(),
-        "timestamp_ms": int(raw.get("timestamp_ms", 0)),
-        "meeting_id": raw.get("meeting_id", ""),
-        "platform": raw.get("platform", "google_meet"),
+        "speaker": speaker,
+        "text": str(raw_text).strip(),
+        "timestamp_ms": max(0, _safe_int(raw.get("timestamp_ms"), 0)),
+        "meeting_id": raw.get("meeting_id") or "",
+        "platform": raw.get("platform") or "google_meet",
         "ingested_at": datetime.now(UTC).isoformat(),
     }
 

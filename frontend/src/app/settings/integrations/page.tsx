@@ -160,7 +160,7 @@ export default function IntegrationsPage() {
       const calError = params.get("calendar_error");
 
       if (calStatus === "connected") {
-        showMessage("Google Calendar connected successfully! Synced with your account.", { variant: "success" });
+        showMessage("Google Calendar connected and synced.", { variant: "success" });
         fetchCalendarStatus();
         window.history.replaceState({}, "", window.location.pathname);
       } else if (calError) {
@@ -184,7 +184,10 @@ export default function IntegrationsPage() {
       fetch(`${API_URL}/api/settings/`, {
         headers: { Authorization: `Bearer ${token}` }
       })
-        .then(res => res.json())
+        .then(res => {
+          if (!res.ok) throw new Error("Failed to fetch settings");
+          return res.json();
+        })
         .then(data => {
           const intg = data.integrations || data.notifications?.integrations || {};
           if (intg.zoom_webhook) setZoomWebhook(intg.zoom_webhook);
@@ -275,50 +278,41 @@ export default function IntegrationsPage() {
     }
   };
 
-  const handleSaveZoom = async () => {
-    setZoomSaving(true);
-    localStorage.setItem("meetmaxxing_zoom_webhook", zoomWebhook);
-    if (token) {
-      try {
-        await fetch(`${API_URL}/api/settings/`, {
+  const patchIntegration = async (
+    payload: Record<string, string>,
+    successMsg: string,
+    setBusy: (b: boolean) => void
+  ) => {
+    setBusy(true);
+    try {
+      if (token) {
+        const res = await fetch(`${API_URL}/api/settings/`, {
           method: "PATCH",
           headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-          body: JSON.stringify({
-            integrations: {
-              zoom_webhook: zoomWebhook,
-              slack_webhook: slackWebhook,
-              notion_api_key: notionApiKey,
-              notion_db_id: notionDbId,
-            }
-          })
+          body: JSON.stringify({ integrations: payload }),
         });
-      } catch {}
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({}));
+          showMessage(err.detail || "Failed to save integration setting", { variant: "error" });
+          return;
+        }
+      }
+      showMessage(successMsg, { variant: "success" });
+    } catch {
+      showMessage("Network error saving integration setting", { variant: "error" });
+    } finally {
+      setBusy(false);
     }
-    setZoomSaving(false);
-    showMessage("Zoom settings saved", { variant: "success" });
+  };
+
+  const handleSaveZoom = async () => {
+    localStorage.setItem("meetmaxxing_zoom_webhook", zoomWebhook);
+    await patchIntegration({ zoom_webhook: zoomWebhook }, "Zoom settings saved", setZoomSaving);
   };
 
   const handleSaveSlack = async () => {
-    setSlackSaving(true);
     localStorage.setItem("meetmaxxing_slack_webhook", slackWebhook);
-    if (token) {
-      try {
-        await fetch(`${API_URL}/api/settings/`, {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-          body: JSON.stringify({
-            integrations: {
-              zoom_webhook: zoomWebhook,
-              slack_webhook: slackWebhook,
-              notion_api_key: notionApiKey,
-              notion_db_id: notionDbId,
-            }
-          })
-        });
-      } catch {}
-    }
-    setSlackSaving(false);
-    showMessage("Slack webhook saved", { variant: "success" });
+    await patchIntegration({ slack_webhook: slackWebhook }, "Slack webhook saved", setSlackSaving);
   };
 
   const handleTestSlack = async () => {
@@ -340,7 +334,7 @@ export default function IntegrationsPage() {
         }),
         mode: "no-cors"
       });
-      showMessage("Slack test message sent!", { variant: "success" });
+      showMessage("Slack test message sent", { variant: "success" });
     } catch {
       showMessage("Could not deliver to Slack webhook. Check URL.", { variant: "error" });
     } finally {
@@ -349,27 +343,13 @@ export default function IntegrationsPage() {
   };
 
   const handleSaveNotion = async () => {
-    setNotionSaving(true);
     localStorage.setItem("meetmaxxing_notion_key", notionApiKey);
     localStorage.setItem("meetmaxxing_notion_db", notionDbId);
-    if (token) {
-      try {
-        await fetch(`${API_URL}/api/settings/`, {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-          body: JSON.stringify({
-            integrations: {
-              zoom_webhook: zoomWebhook,
-              slack_webhook: slackWebhook,
-              notion_api_key: notionApiKey,
-              notion_db_id: notionDbId,
-            }
-          })
-        });
-      } catch {}
-    }
-    setNotionSaving(false);
-    showMessage("Notion credentials saved", { variant: "success" });
+    await patchIntegration(
+      { notion_api_key: notionApiKey, notion_db_id: notionDbId },
+      "Notion credentials saved",
+      setNotionSaving
+    );
   };
 
   return (

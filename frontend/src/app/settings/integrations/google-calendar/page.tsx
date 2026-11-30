@@ -133,7 +133,7 @@ interface CalendarEventItem {
 function GoogleCalendarContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const { session } = useAuth();
+  const { session, loading: authLoading } = useAuth();
   const token = session?.access_token;
   const { showMessage } = useSnackbar();
 
@@ -253,7 +253,15 @@ function GoogleCalendarContent() {
     const grantId = searchParams.get("grant");
 
     if (calendarParam === "pending" && grantId) {
-      if (!token || finalizedGrantRef.current === grantId) return;
+      if (authLoading) return;
+      if (!token) {
+        showMessage("Please sign in to finish connecting Google Calendar", {
+          variant: "error",
+        });
+        router.replace("/settings/integrations/google-calendar");
+        return;
+      }
+      if (finalizedGrantRef.current === grantId) return;
       finalizedGrantRef.current = grantId;
       (async () => {
         try {
@@ -277,10 +285,10 @@ function GoogleCalendarContent() {
           }
           if (res.ok) {
             showMessage(
-              "Google Calendar successfully connected! Syncing your Google Meet schedule...",
+              "Google Calendar connected. Syncing your Google Meet schedule.",
               { variant: "success" }
             );
-            fetchCalendarStatus();
+            await fetchCalendarStatus();
           } else {
             const err = await res.json().catch(() => ({}));
             showMessage(
@@ -301,7 +309,7 @@ function GoogleCalendarContent() {
 
     if (calendarParam === "connected") {
       showMessage(
-        "Google Calendar successfully connected! Syncing your Google Meet schedule...",
+        "Google Calendar connected. Syncing your Google Meet schedule.",
         { variant: "success" }
       );
       // Clean query params from URL without reload
@@ -312,12 +320,14 @@ function GoogleCalendarContent() {
       });
       router.replace("/settings/integrations/google-calendar");
     }
-  }, [searchParams, token, showMessage, router, fetchCalendarStatus]);
+  }, [searchParams, token, authLoading, showMessage, router, fetchCalendarStatus]);
 
   // Auto-sync whenever page is opened / mounted
   useEffect(() => {
+    if (authLoading) return;
+    if (searchParams.get("calendar") === "pending" && searchParams.get("grant")) return;
     fetchCalendarStatus();
-  }, [fetchCalendarStatus]);
+  }, [fetchCalendarStatus, authLoading, searchParams]);
 
   // Initiate Google Calendar OAuth connect
   const handleConnectCalendar = async () => {
@@ -455,7 +465,7 @@ function GoogleCalendarContent() {
       const data = await res.json();
       if (res.ok && data.event_id) {
         showMessage(
-          "Test meeting with Google Meet link scheduled on your Google Calendar!",
+          "Test meeting with Google Meet link scheduled on your Google Calendar",
           { variant: "success" }
         );
         fetchUpcomingMeetEvents();

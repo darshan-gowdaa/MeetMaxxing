@@ -557,7 +557,7 @@ export default function MeetingHeader({
                       className="flex items-center gap-3 px-3.5 py-2.5 rounded-2xl text-[13px] font-medium text-text hover:bg-surface-container-high transition-colors outline-none active:scale-[0.98] cursor-pointer"
                     >
                       <RiLinkM className="w-4 h-4 text-text-muted" aria-hidden="true" />
-                      <span>{linkCopied ? "Link Copied!" : "Copy Meeting Link"}</span>
+                      <span>{linkCopied ? "Link Copied" : "Copy Meeting Link"}</span>
                     </button>
 
                     {/* Export Markdown (.md) */}
@@ -575,9 +575,9 @@ export default function MeetingHeader({
                     </button>
 
                     {/* View Calendar Event */}
-                    {meeting.scheduling_result?.html_link && (
+                    {(meeting.scheduling_result?.html_link || meeting.scheduling_result?.event_link) && (
                       <a
-                        href={meeting.scheduling_result.html_link}
+                        href={meeting.scheduling_result.html_link || meeting.scheduling_result.event_link}
                         target="_blank"
                         rel="noopener noreferrer"
                         role="menuitem"

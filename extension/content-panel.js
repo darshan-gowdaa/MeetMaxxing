@@ -41,8 +41,14 @@ function applyMeetShift(collapsed) {
 
 function injectMeetMaxxingPanel() {
   if (document.getElementById('mm-panel-root')) return;
+  if (!runtimeAPI?.runtime?.id) return;
 
-  const panelSrc = runtimeAPI.runtime.getURL('dist/index.html');
+  let panelSrc;
+  try {
+    panelSrc = runtimeAPI.runtime.getURL('dist/index.html');
+  } catch (e) {
+    return;
+  }
 
   const panel = document.createElement('div');
   panel.id = 'mm-panel-root';

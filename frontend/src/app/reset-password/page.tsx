@@ -19,9 +19,14 @@ export default function ResetPasswordPage() {
  if (password !== confirm) { setError("Passwords don't match"); return; }
  if (password.length < 8) { setError("Password must be at least 8 characters"); return; }
  setLoading(true); setError("");
+ try {
  const { error } = await supabase.auth.updateUser({ password });
  if (error) setError(error.message); else setSuccess(true);
+ } catch (err: unknown) {
+ setError((err as Error)?.message || "Password reset failed");
+ } finally {
  setLoading(false);
+ }
  };
 
  if (success) return (
@@ -30,7 +35,7 @@ export default function ResetPasswordPage() {
  <div className="w-16 h-16 bg-success-container rounded-full flex items-center justify-center mx-auto mb-6">
  <RiCheckLine className="w-8 h-8 text-on-success-container"/>
  </div>
- <h2 className="text-2xl font-black text-text mb-2">Password updated!</h2>
+ <h2 className="text-2xl font-black text-text mb-2">Password updated</h2>
  <p className="text-text-muted mb-8">You can now sign in with your new password.</p>
  <Link href="/login" className="w-full h-14 bg-primary text-on-primary font-bold rounded-full flex items-center justify-center hover:bg-primary-container hover:text-on-primary-container transition-colors spring">
  Go to Sign In

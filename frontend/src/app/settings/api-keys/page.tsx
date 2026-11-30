@@ -34,7 +34,7 @@ export default function ApiKeysPage() {
 		const tk = authToken || token;
 		if (!tk) return;
 		try {
-			const res = await fetch(`${API_URL}/api-keys`, {
+			const res = await fetch(`${API_URL}/api-keys/`, {
 				headers: { Authorization: `Bearer ${tk}` }
 			});
 			if (res.ok) {
@@ -60,14 +60,15 @@ export default function ApiKeysPage() {
 	}, [authLoading, token, fetchKeys, fetchProviders]);
 
  const handleCheckStatus = async (keyId: string) => {
- setKeys(keys.map(k => k.id === keyId ? { ...k, status:"unchecked"} : k)); // simulate loading
+ setKeys(prev => prev.map(k => k.id === keyId ? { ...k, status:"unchecked"} : k)); // simulate loading
  try {
  const res = await fetch(`${API_URL}/api-keys/${keyId}/check-status`, {
  method:"POST",
  headers: { Authorization: `Bearer ${token}` }
  });
+ if (!res.ok) throw new Error("Status check failed");
  const data = await res.json();
- setKeys(keys.map(k => k.id === keyId ? {
+ setKeys(prev => prev.map(k => k.id === keyId ? {
  ...k,
  status: data.status,
  latency_ms: data.latency_ms,
@@ -82,16 +83,21 @@ export default function ApiKeysPage() {
  if (!keyToDelete) return;
 
  // Optimistic UI + Undo
- const previousKeys = [...keys];
- setKeys(keys.filter(k => k.id !== keyId));
+ setKeys(prev => prev.filter(k => k.id !== keyId));
 
  let deleted = false;
  const timeout = setTimeout(async () => {
  deleted = true;
- await fetch(`${API_URL}/api-keys/${keyId}`, {
+ try {
+ const res = await fetch(`${API_URL}/api-keys/${keyId}`, {
  method:"DELETE",
  headers: { Authorization: `Bearer ${token}` }
  });
+ if (!res.ok) throw new Error("Delete failed");
+ } catch {
+ setKeys(prev => (prev.some(k => k.id === keyId) ? prev : [...prev, keyToDelete]));
+ showMessage("Failed to remove API key", { variant: "error" });
+ }
  }, 4000);
 
  showMessage("API key removed", {
@@ -99,7 +105,9 @@ export default function ApiKeysPage() {
  label:"Undo",
  onClick: () => {
  clearTimeout(timeout);
- if (!deleted) setKeys(previousKeys);
+ if (!deleted) {
+ setKeys(prev => (prev.some(k => k.id === keyId) ? prev : [...prev, keyToDelete]));
+ }
  }
  }
  });

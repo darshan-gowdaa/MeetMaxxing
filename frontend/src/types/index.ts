@@ -23,9 +23,10 @@ export interface Meeting {
  powered_by?: string;
  email_result?: { sent: boolean; message_id?: string; error?: string };
  scheduling_result?: { 
- status: string; 
+ status?: string; 
  event_id?: string; 
  html_link?: string; 
+ event_link?: string; 
  error?: string;
  needs_user_input?: boolean;
  scheduled?: boolean;

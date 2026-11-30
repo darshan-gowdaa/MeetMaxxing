@@ -122,11 +122,11 @@ async def schedule_followup(
             supabase.table("users")
             .select("calendar_token")
             .eq("id", user["user_id"])
-            .single()
+            .maybe_single()
             .execute()
         )
     )
-    if not user_res.data or not user_res.data.get("calendar_token"):
+    if not user_res or not user_res.data or not user_res.data.get("calendar_token"):
         raise HTTPException(
             status_code=400, detail="No Google Calendar OAuth token provided."
         )
@@ -170,8 +170,10 @@ async def schedule_followup(
 
     schedule_result = {
         "scheduled": True,
+        "status": "scheduled",
         "event_id": result.get("id"),
         "event_link": result.get("htmlLink"),
+        "html_link": result.get("htmlLink"),
         "event_summary": req.title,
         "start_time": event_start.isoformat(),
         "attendees": req.attendees,

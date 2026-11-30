@@ -16,10 +16,10 @@ export default function DashboardHero({ loading, meetingsCount, totalMinutes, fo
   return (
     <PageHero
       icon={RiSparklingLine}
-      pretitle="AI Meeting Intelligence"
+      pretitle="Meeting Intelligence"
       title="Your Meeting"
       titleHighlight="Dashboard"
-      description="Every call summarized, every decision tracked, every action item captured — powered by Gemini."
+      description="Every call transcribed, every decision tracked, and every action item captured."
       stats={[
         { loading, value: <AnimatedNumber value={meetingsCount} />, label: "Meetings" },
         { loading, value: <AnimatedNumber value={totalMinutes} formatFn={formatTime} />, label: "Recorded" }

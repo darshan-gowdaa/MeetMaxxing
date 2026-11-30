@@ -252,7 +252,7 @@ export default function MeetingActionItems({
       ) : displayedItems.length === 0 ? (
         <div className="rounded-[22px] border border-dashed border-outline-variant/25 bg-surface-container/20 py-8 px-6 text-center flex flex-col items-center justify-center gap-2.5">
           <p className="text-[13.5px] text-text-muted font-medium">
-            {filter === "done" ? "No completed action items yet." : "No open action items. All done!"}
+            {filter === "done" ? "No completed action items yet" : "No open action items"}
           </p>
           <button
             type="button"

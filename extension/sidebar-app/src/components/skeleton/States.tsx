@@ -148,9 +148,18 @@ export function EndedState({
           : win.browser?.runtime?.sendMessage
             ? win.browser
             : null;
-      if (extApi?.runtime?.sendMessage) {
-        extApi.runtime.sendMessage({ type: "OPEN_TAB", url: targetUrl });
-        return;
+      if (extApi?.runtime?.id && extApi.runtime.sendMessage) {
+        try {
+          const maybePromise = extApi.runtime.sendMessage({ type: "OPEN_TAB", url: targetUrl }, () => {
+            void extApi.runtime?.lastError;
+          });
+          if (maybePromise && typeof maybePromise.catch === "function") {
+            maybePromise.catch(() => window.open(targetUrl, "_blank"));
+          }
+          return;
+        } catch {
+          // Fall through to window.open
+        }
       }
     } catch {
       // Fallback to window.open if extension runtime messaging is unavailable

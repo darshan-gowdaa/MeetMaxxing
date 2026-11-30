@@ -137,7 +137,11 @@ def _format_full_transcript(utterances: list[dict]) -> str:
             except Exception:
                 pass
 
-        ts = utt.get("timestamp_ms", 0)
+        raw_ts = utt.get("timestamp_ms")
+        try:
+            ts = max(0, int(raw_ts if raw_ts is not None else 0))
+        except (TypeError, ValueError):
+            ts = 0
         mins = ts // 60000
         secs = (ts % 60000) // 1000
         lines.append(f"[{mins:02d}:{secs:02d}] {speaker}: {text}")

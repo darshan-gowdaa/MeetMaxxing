@@ -16,7 +16,7 @@ let activeMeetingMaxParticipants = 1;
 
 const BASE = MEETMAXXING_CONFIG.BASE_URL_BACKEND;
 const WS_BASE = MEETMAXXING_CONFIG.WS_URL;
-const STORAGE_CLEAR_KEYS = ["currentMeetingId", "lastCopilotUpdate", "copilot_state", "transcript"];
+const STORAGE_CLEAR_KEYS = ["currentMeetingId", "activeMeetTabId", "activeMeetingMaxParticipants", "lastCopilotUpdate", "copilot_state", "transcript"];
 
 // ─── Auth state machine ─────────────────────────────────────────────────────
 // The background worker is the single source of truth for auth. Content scripts
@@ -270,9 +270,13 @@ function connectWebSocket(meetingId) {
     }
     const delay = WS_RECONNECT_BASE_DELAY * Math.pow(2, wsReconnectAttempts);
     wsReconnectAttempts++;
-    setTimeout(() => {
-      if (activeMeetingId === meetingId) connectWebSocket(meetingId);
-    }, delay);
+    if (delay >= 5000 && ext.api?.alarms?.create) {
+      ext.api.alarms.create("wsReconnect", { delayInMinutes: Math.max(delay / 60000, 0.1) });
+    } else {
+      setTimeout(() => {
+        if (activeMeetingId === meetingId) connectWebSocket(meetingId);
+      }, delay);
+    }
   };
 
   ws.onerror = () => {
@@ -285,10 +289,18 @@ function connectWebSocket(meetingId) {
 function setupKeepaliveAlarm() {
   if (!ext.api.alarms || !ext.api.alarms.onAlarm) return;
   ext.api.alarms.create("meetingKeepalive", { periodInMinutes: 13 });
-  ext.api.alarms.onAlarm.addListener((a) => {
-    if (a.name === "meetingKeepalive" && activeMeetingId) {
-      // Cheap ping — /health does not hit Qdrant.
-      fetch(`${BASE}/health`).catch(() => {});
+  ext.api.alarms.onAlarm.addListener(async (a) => {
+    if (a.name === "meetingKeepalive") {
+      await ensureRehydrated();
+      if (activeMeetingId) {
+        // Cheap ping — /health does not hit Qdrant.
+        fetch(`${BASE}/health`).catch(() => {});
+      }
+    } else if (a.name === "wsReconnect") {
+      await ensureRehydrated();
+      if (activeMeetingId && (!ws || ws.readyState === WebSocket.CLOSED)) {
+        connectWebSocket(activeMeetingId);
+      }
     }
   });
 }
@@ -397,28 +409,37 @@ async function rehydrateState() {
     cachedTranscript = storedTrans.transcript;
   }
 
-  const meet = await ext.storage.get(["currentMeetingId"]);
+  const meet = await ext.storage.get(["currentMeetingId", "activeMeetTabId", "activeMeetingMaxParticipants"]);
+  if (meet.activeMeetTabId) activeMeetTabId = meet.activeMeetTabId;
+  if (meet.activeMeetingMaxParticipants) activeMeetingMaxParticipants = meet.activeMeetingMaxParticipants;
   if (meet.currentMeetingId) {
-    ext.tabs.query({ url: "*://meet.google.com/*" }, (tabs) => {
-      if (!tabs || tabs.length === 0) {
-        ext.storage.remove(STORAGE_CLEAR_KEYS);
-      } else {
-        activeMeetingId = meet.currentMeetingId;
-        // Re-establish the WS connection for the still-live meeting.
-        connectWebSocket(activeMeetingId);
-      }
-    });
+    const tabs = await ext.tabs.query({ url: "*://meet.google.com/*" });
+    if (!tabs || tabs.length === 0) {
+      activeMeetingId = null;
+      activeMeetTabId = null;
+      cachedTranscript = [];
+      if (transcriptFlushTimer) { clearTimeout(transcriptFlushTimer); transcriptFlushTimer = null; }
+      ext.storage.remove(STORAGE_CLEAR_KEYS);
+    } else {
+      activeMeetingId = meet.currentMeetingId;
+      if (!activeMeetTabId) activeMeetTabId = tabs[0]?.id || null;
+      // Re-establish the WS connection for the still-live meeting.
+      connectWebSocket(activeMeetingId);
+    }
   }
 }
 
 // ─── Init ────────────────────────────────────────────────────────────────────
 setupKeepaliveAlarm();
 ext.setRefreshAlarm(refreshAuthToken);
-rehydrateState();
+let rehydratePromise = rehydrateState();
+async function ensureRehydrated() {
+  try { await rehydratePromise; } catch {}
+}
 wakeServer();
 
-if (ext.runtime.onStartup) ext.runtime.onStartup.addListener(() => { rehydrateState(); wakeServer(); });
-if (ext.runtime.onInstalled) ext.runtime.onInstalled.addListener(() => { rehydrateState(); wakeServer(); });
+if (ext.runtime.onStartup) ext.runtime.onStartup.addListener(() => { rehydratePromise = rehydrateState(); wakeServer(); });
+if (ext.runtime.onInstalled) ext.runtime.onInstalled.addListener(() => { rehydratePromise = rehydrateState(); wakeServer(); });
 
 ext.storageOnChanged.addListener((changes, area) => {
   if (area !== "local") return;
@@ -436,17 +457,22 @@ ext.onActionClicked(async (tab) => {
   wakeServer();
   if (tab?.id && tab.url && tab.url.includes("meet.google.com")) {
     const res = await ext.sendTabMessage(tab.id, { type: "TOGGLE_PANEL" });
-    if (!res && ext.api?.scripting?.executeScript) {
+    if (!res) {
+      const contentFiles = ["config.js", "compat.js", "content-captions.js", "content-ui.js", "content-panel.js", "content.js"];
       try {
-        await ext.api.scripting.executeScript({
-          target: { tabId: tab.id },
-          files: ["config.js", "compat.js", "content-captions.js", "content-ui.js", "content-panel.js", "content.js"]
-        });
-        await ext.api.scripting.insertCSS({
-          target: { tabId: tab.id },
-          files: ["styles/injected-panel.css"]
-        });
-        await ext.sendTabMessage(tab.id, { type: "TOGGLE_PANEL_OPEN" });
+        if (ext.api?.scripting?.executeScript) {
+          await ext.api.scripting.executeScript({ target: { tabId: tab.id }, files: contentFiles });
+          await ext.api.scripting.insertCSS({ target: { tabId: tab.id }, files: ["styles/injected-panel.css"] });
+          await ext.sendTabMessage(tab.id, { type: "TOGGLE_PANEL_OPEN" });
+        } else if (ext.api?.tabs?.executeScript) {
+          for (const file of contentFiles) {
+            await ext.api.tabs.executeScript(tab.id, { file });
+          }
+          if (ext.api?.tabs?.insertCSS) {
+            await ext.api.tabs.insertCSS(tab.id, { file: "styles/injected-panel.css" });
+          }
+          await ext.sendTabMessage(tab.id, { type: "TOGGLE_PANEL_OPEN" });
+        }
       } catch (e) {}
     }
     return;
@@ -470,12 +496,15 @@ ext.onActionClicked(async (tab) => {
   ext.tabs.create({ url: "https://meet.google.com" });
 });
 
-ext.tabs.onRemoved.addListener((tabId) => {
+ext.tabs.onRemoved.addListener(async (tabId) => {
+  await ensureRehydrated();
   if (activeMeetTabId === tabId) handleMeetingEnd();
 });
 
-ext.tabs.onUpdated.addListener((tabId, changeInfo) => {
-  if (changeInfo.url && activeMeetTabId === tabId && !changeInfo.url.includes("meet.google.com")) {
+ext.tabs.onUpdated.addListener(async (tabId, changeInfo) => {
+  if (!changeInfo.url) return;
+  await ensureRehydrated();
+  if (activeMeetTabId === tabId && !changeInfo.url.includes("meet.google.com")) {
     handleMeetingEnd();
   }
 });
@@ -507,9 +536,16 @@ ext.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.type === "GRANT_CONSENT") {
     ext.storage.set({ mm_consent_granted: true });
     ext.broadcast({ type: "CONSENT_GRANTED" });
-    if (activeMeetTabId) {
-      ext.sendTabMessage(activeMeetTabId, { type: "GRANT_CONSENT" });
-    }
+    ensureRehydrated().then(async () => {
+      if (activeMeetTabId) {
+        ext.sendTabMessage(activeMeetTabId, { type: "GRANT_CONSENT" });
+      } else {
+        const meetTabs = await ext.tabs.query({ url: "https://meet.google.com/*" });
+        for (const t of meetTabs || []) {
+          if (t.id) ext.sendTabMessage(t.id, { type: "GRANT_CONSENT" });
+        }
+      }
+    });
     sendResponse({ ok: true });
     return false;
   }
@@ -556,27 +592,18 @@ ext.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       if (existing?.id && now - existing.timestamp < 43200000) {
         activeMeetingId = existing.id;
         const preservedStartTime = existing.timestamp; // Start time when first joined
-        ext.storage.set({ currentMeetingId: activeMeetingId, meetingTitle: title, meetCode, meetingStartTime: preservedStartTime });
+        ext.storage.set({ currentMeetingId: activeMeetingId, activeMeetTabId, meetingTitle: title, meetCode, meetingStartTime: preservedStartTime });
         connectWebSocket(activeMeetingId);
         ext.broadcast({ type: "MEETING_STARTED", meetingId: activeMeetingId, title, startTime: preservedStartTime, reused: true });
         sendResponse({ success: true, meetingId: activeMeetingId });
         return;
       }
 
-      const afterStart = (data) => {
-        if (data?.meeting_id) {
-          activeMeetingId = data.meeting_id;
-          meetCodeMap[meetCode] = { id: activeMeetingId, timestamp: now };
-          ext.storage.set({ meetCodeMap, currentMeetingId: activeMeetingId, meetingTitle: title, meetingStartTime: now, transcript: [], copilot_state: null });
-          connectWebSocket(activeMeetingId);
-        }
-        ext.broadcast({ type: "MEETING_STARTED", meetingId: activeMeetingId, title, startTime: now });
-        sendResponse({ success: true, meetingId: activeMeetingId });
-      };
-
-      const onFail = () => {
+      const persistAndStart = (id) => {
+        activeMeetingId = id;
         meetCodeMap[meetCode] = { id: activeMeetingId, timestamp: now };
-        ext.storage.set({ meetCodeMap, currentMeetingId: activeMeetingId, meetingTitle: title, meetingStartTime: now, transcript: [], copilot_state: null });
+        ext.storage.set({ meetCodeMap, currentMeetingId: activeMeetingId, activeMeetTabId, meetingTitle: title, meetingStartTime: now, transcript: [], copilot_state: null });
+        cachedTranscript = [];
         connectWebSocket(activeMeetingId);
         ext.broadcast({ type: "MEETING_STARTED", meetingId: activeMeetingId, title, startTime: now });
         sendResponse({ success: true, meetingId: activeMeetingId });
@@ -586,7 +613,17 @@ ext.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ title, attendees: [], meet_code: meetCode, google_meet_link: meetCode }),
-      }).then((r) => r.json()).then(afterStart).catch(onFail);
+      })
+        .then((r) => {
+          if (!r || !r.ok) throw new Error(`HTTP ${r?.status || 500}`);
+          return r.json();
+        })
+        .then((data) => {
+          persistAndStart(data?.meeting_id || activeMeetingId);
+        })
+        .catch(() => {
+          persistAndStart(activeMeetingId);
+        });
     });
     return true;
   }
@@ -618,52 +655,58 @@ ext.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 
   if (msg.type === "AUDIO_CHUNK") {
-    if (!activeMeetingId) { sendResponse({ success: false }); return false; }
-    authFetch(`${BASE}/ingest/audio`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ meeting_id: activeMeetingId, audio_base64: msg.base64, mime_type: msg.mimeType || "audio/webm" }),
-    }).then((r) => r.json()).then((data) => {
-      if (data.copilot_update) {
-        const tagged = { ...data.copilot_update, meeting_id: data.copilot_update.meeting_id || activeMeetingId };
-        ext.storage.set({ lastCopilotUpdate: tagged, copilot_state: tagged, poweredBy: tagged.powered_by });
-        ext.broadcast({ type: "COPILOT_UPDATE", data: tagged });
-      }
-    }).catch(() => {});
-    sendResponse({ success: true });
-    return false;
+    ensureRehydrated().then(() => {
+      if (!activeMeetingId) { sendResponse({ success: false }); return; }
+      authFetch(`${BASE}/ingest/audio`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ meeting_id: activeMeetingId, audio_base64: msg.base64, mime_type: msg.mimeType || "audio/webm" }),
+      }).then((r) => {
+        if (!r || !r.ok) throw new Error(`HTTP ${r?.status || 500}`);
+        return r.json();
+      }).then((data) => {
+        if (data.copilot_update) {
+          const tagged = { ...data.copilot_update, meeting_id: data.copilot_update.meeting_id || activeMeetingId };
+          ext.storage.set({ lastCopilotUpdate: tagged, copilot_state: tagged, poweredBy: tagged.powered_by });
+          ext.broadcast({ type: "COPILOT_UPDATE", data: tagged });
+        }
+      }).catch(() => {});
+      sendResponse({ success: true });
+    });
+    return true;
   }
 
   if (msg.type === "INGEST_CHUNK") {
     const chunk = msg.chunk;
     ext.broadcast({ type: "LIVE_CAPTION_CHUNK", chunk });
-    persistChunk(chunk);
 
-    const chunkMeetingId = msg.meetingId || activeMeetingId;
-    const handleSend = (id) => {
-      if (ws && ws.readyState === WebSocket.OPEN) {
-        try { ws.send(JSON.stringify({ ...chunk, meeting_id: id })); } catch (e) {}
-        sendResponse({ success: true });
-      } else if (id) {
-        if (!ws) connectWebSocket(id);
-        authFetch(`${BASE}/ingest/transcript`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ ...chunk, meeting_id: id }),
-        }).then(() => sendResponse({ success: true })).catch(() => sendResponse({ success: false }));
+    ensureRehydrated().then(async () => {
+      persistChunk(chunk);
+      const chunkMeetingId = msg.meetingId || activeMeetingId;
+      const handleSend = (id) => {
+        if (ws && ws.readyState === WebSocket.OPEN) {
+          try { ws.send(JSON.stringify({ ...chunk, meeting_id: id })); } catch (e) {}
+          sendResponse({ success: true });
+        } else if (id) {
+          if (!ws) connectWebSocket(id);
+          authFetch(`${BASE}/ingest/transcript`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ ...chunk, meeting_id: id }),
+          }).then((r) => sendResponse({ success: Boolean(r && r.ok) })).catch(() => sendResponse({ success: false }));
+        } else {
+          sendResponse({ success: false });
+        }
+      };
+
+      if (chunkMeetingId) {
+        handleSend(chunkMeetingId);
       } else {
-        sendResponse({ success: false });
-      }
-    };
-
-    if (chunkMeetingId) {
-      handleSend(chunkMeetingId);
-    } else {
-      ext.storage.get(["currentMeetingId"]).then((r) => {
+        const r = await ext.storage.get(["currentMeetingId"]);
         if (r?.currentMeetingId) { activeMeetingId = r.currentMeetingId; handleSend(activeMeetingId); }
         else sendResponse({ success: false });
-      });
-    }
+      }
+    });
     return true;
   }
 
@@ -677,6 +720,8 @@ ext.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       activeMeetTabId = null;
       activeMeetingMaxParticipants = 1;
       wsReconnectAttempts = 0;
+      cachedTranscript = [];
+      if (transcriptFlushTimer) { clearTimeout(transcriptFlushTimer); transcriptFlushTimer = null; }
       ext.storage.remove(STORAGE_CLEAR_KEYS);
       ext.broadcast({ type: "MEETING_ENDED", meetingId: meetingIdToEnd });
       sendResponse({ success: true });
@@ -698,6 +743,7 @@ ext.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
   if (msg.type === "UPDATE_PARTICIPANTS") {
     activeMeetingMaxParticipants = msg.maxParticipants;
+    ext.storage.set({ activeMeetingMaxParticipants });
     sendResponse({ success: true });
     return false;
   }
@@ -801,6 +847,7 @@ ext.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           method: isRecap ? "GET" : "POST",
           headers: { "Content-Type": "application/json" },
         });
+        if (!res || !res.ok) throw new Error(`HTTP ${res?.status || 500}`);
         const data = await res.json();
         const update = isRecap ? buildRecapText(data, targetId) : data;
         await pushUpdate(update, targetId);

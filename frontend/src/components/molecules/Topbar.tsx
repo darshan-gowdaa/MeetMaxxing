@@ -291,7 +291,7 @@ function ProfileDropdown({ user, signOut }: { user: { email?: string; user_metad
   }, [openState, close]);
 
   const avatarUrl = user?.user_metadata?.avatar_url;
-  const initial = user?.email?.[0].toUpperCase() || "U";
+  const initial = user?.email?.[0]?.toUpperCase() || "U";
   const displayName = user?.user_metadata?.name || user?.email?.split("@")[0] || "Profile";
 
   return (

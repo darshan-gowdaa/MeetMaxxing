@@ -119,6 +119,23 @@ async def start_meeting(
     return {"meeting_id": record.get("id"), "status": "active"}
 
 
+async def _broadcast_chunk(meeting_id: str, chunk: dict) -> None:
+    """Broadcast chunk payload to connected sockets and prune dead connections."""
+    conns = _active_connections.get(meeting_id)
+    if not conns:
+        return
+    dead = []
+    for ws in list(conns):
+        try:
+            await ws.send_json({"type": "live_caption_chunk", "chunk": chunk})
+        except Exception:
+            dead.append(ws)
+    for ws in dead:
+        conns.discard(ws)
+    if not conns:
+        _active_connections.pop(meeting_id, None)
+
+
 @router.post("/transcript")
 async def ingest_transcript_chunk(
     chunk: TranscriptChunk,
@@ -132,13 +149,8 @@ async def ingest_transcript_chunk(
         "[MeetMaxxing REST Ingest] [AUDIO] {}: <audio chunk received>", chunk.speaker
     )
     result = await ingest_chunk(chunk.model_dump(), org_id=user.get("org_id"))
-    # Broadcast to active WS connections if any exist
-    if chunk.meeting_id in _active_connections and result.get("text"):
-        for ws in list(_active_connections[chunk.meeting_id]):
-            try:
-                await ws.send_json({"type": "live_caption_chunk", "chunk": result})
-            except Exception:
-                pass
+    if result.get("text"):
+        await _broadcast_chunk(chunk.meeting_id, result)
     return {"status": "ingested", "chunk_id": result.get("id")}
 
 
@@ -256,14 +268,8 @@ async def ingest_audio_chunk(
             "platform": "google_meet",
         }
         clean_chunk = await ingest_chunk(chunk_data, org_id=user.get("org_id"))
-        if req.meeting_id in _active_connections and clean_chunk.get("text"):
-            for ws in list(_active_connections[req.meeting_id]):
-                try:
-                    await ws.send_json(
-                        {"type": "live_caption_chunk", "chunk": clean_chunk}
-                    )
-                except Exception:
-                    pass
+        if clean_chunk.get("text"):
+            await _broadcast_chunk(req.meeting_id, clean_chunk)
 
     return {
         "status": "transcribed",
@@ -332,11 +338,18 @@ async def transcript_websocket(websocket: WebSocket, meeting_id: str):
 
     try:
         while True:
-            data = await websocket.receive_text()
+            try:
+                data = await websocket.receive_text()
+            except KeyError:
+                await websocket.send_json({"error": "text frame required"})
+                continue
             try:
                 raw = json.loads(data)
             except (json.JSONDecodeError, TypeError):
                 await websocket.send_json({"error": "invalid JSON format"})
+                continue
+            if not isinstance(raw, dict):
+                await websocket.send_json({"error": "JSON object required"})
                 continue
             if raw.get("type") == "ping":
                 await websocket.send_json({"type": "pong"})
@@ -349,13 +362,7 @@ async def transcript_websocket(websocket: WebSocket, meeting_id: str):
             )
 
             async def broadcast_ai_chunk(ai_chunk):
-                for ws_conn in list(_active_connections.get(meeting_id, set())):
-                    try:
-                        await ws_conn.send_json(
-                            {"type": "live_caption_chunk", "chunk": ai_chunk}
-                        )
-                    except Exception:
-                        pass
+                await _broadcast_chunk(meeting_id, ai_chunk)
 
             clean_chunk = await ingest_chunk(
                 raw, on_ai_chunk_ready=broadcast_ai_chunk, org_id=user.get("org_id")

@@ -1,10 +1,67 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import type { TranscriptChunk, CopilotUpdate } from "../types";
 import { getBaseUrlBackend } from "../config";
 
 declare const chrome: any;
 declare const browser: any;
 const ext = typeof chrome !== 'undefined' ? chrome : (typeof browser !== 'undefined' ? browser : null);
+
+function isExtAlive(): boolean {
+  try {
+    return Boolean(ext && ext.runtime && ext.runtime.id);
+  } catch {
+    return false;
+  }
+}
+
+function storageGet(keys: string[], cb: (res: Record<string, any>) => void): boolean {
+  if (!isExtAlive() || !ext?.storage?.local) return false;
+  try {
+    const maybePromise = ext.storage.local.get(keys, (res: any) => {
+      void ext.runtime?.lastError;
+      cb(res || {});
+    });
+    if (maybePromise && typeof maybePromise.then === "function") {
+      maybePromise.then((res: any) => cb(res || {})).catch(() => {});
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function storageSet(data: Record<string, any>) {
+  if (!isExtAlive() || !ext?.storage?.local) return;
+  try {
+    const maybePromise = ext.storage.local.set(data, () => {
+      void ext.runtime?.lastError;
+    });
+    if (maybePromise && typeof maybePromise.catch === "function") maybePromise.catch(() => {});
+  } catch {}
+}
+
+function storageRemove(keys: string[]) {
+  if (!isExtAlive() || !ext?.storage?.local) return;
+  try {
+    const maybePromise = ext.storage.local.remove(keys, () => {
+      void ext.runtime?.lastError;
+    });
+    if (maybePromise && typeof maybePromise.catch === "function") maybePromise.catch(() => {});
+  } catch {}
+}
+
+function sendRuntimeMessage(msg: any, cb?: (res: any) => void) {
+  if (!isExtAlive() || !ext?.runtime?.sendMessage) return;
+  try {
+    const maybePromise = ext.runtime.sendMessage(msg, (res: any) => {
+      void ext.runtime?.lastError;
+      if (cb) cb(res);
+    });
+    if (maybePromise && typeof maybePromise.then === "function") {
+      maybePromise.then((res: any) => cb && cb(res)).catch(() => cb && cb(null));
+    }
+  } catch {}
+}
 
 export function useCopilot() {
   const [meetingId, setMeetingId] = useState<string>("");
@@ -31,6 +88,7 @@ export function useCopilot() {
     }
   });
   const [meetingDetected, setMeetingDetected] = useState<boolean>(false);
+  const lastCopilotStateJsonRef = useRef<string>("");
 
   useEffect(() => {
     const timer = setInterval(() => {
@@ -102,21 +160,22 @@ export function useCopilot() {
   };
 
   useEffect(() => {
-    if (ext && ext.storage?.local) {
-      ext.storage.local.get(["transcript", "copilot_state", "currentMeetingId", "currentMeetingTitle", "meetingTitle", "poweredBy", "meetingStartTime", "authToken", "authState", "backendStarting", "mm_consent_granted", "meetingDetected"], (res: any) => {
-        if (res.authToken) setAuthToken(res.authToken);
-        if (res.currentMeetingId) setMeetingId(res.currentMeetingId);
-        if (res.meetingTitle || res.currentMeetingTitle) setMeetingTitle(res.meetingTitle || res.currentMeetingTitle);
-        if (res.transcript && Array.isArray(res.transcript)) setTranscriptLines(res.transcript);
-        if (res.poweredBy) setPoweredBy(res.poweredBy);
-        if (res.meetingStartTime) setMeetingStartTime(res.meetingStartTime);
-        if (res.copilot_state) handleCopilotUpdate(res.copilot_state);
-        if (res.authState) setAuthState(res.authState);
-        if (res.backendStarting) setBackendStarting(true);
-        if (res.mm_consent_granted !== undefined) setConsentGiven(Boolean(res.mm_consent_granted));
-        if (res.meetingDetected !== undefined) setMeetingDetected(Boolean(res.meetingDetected));
-      });
-    }
+    storageGet(["transcript", "copilot_state", "currentMeetingId", "currentMeetingTitle", "meetingTitle", "poweredBy", "meetingStartTime", "authToken", "authState", "backendStarting", "mm_consent_granted", "meetingDetected"], (res: any) => {
+      if (res.authToken) setAuthToken(res.authToken);
+      if (res.currentMeetingId) setMeetingId(res.currentMeetingId);
+      if (res.meetingTitle || res.currentMeetingTitle) setMeetingTitle(res.meetingTitle || res.currentMeetingTitle);
+      if (res.transcript && Array.isArray(res.transcript)) setTranscriptLines(res.transcript);
+      if (res.poweredBy) setPoweredBy(res.poweredBy);
+      if (res.meetingStartTime) setMeetingStartTime(res.meetingStartTime);
+      if (res.copilot_state) {
+        lastCopilotStateJsonRef.current = JSON.stringify(res.copilot_state);
+        handleCopilotUpdate(res.copilot_state);
+      }
+      if (res.authState) setAuthState(res.authState);
+      if (res.backendStarting) setBackendStarting(true);
+      if (res.mm_consent_granted !== undefined) setConsentGiven(Boolean(res.mm_consent_granted));
+      if (res.meetingDetected !== undefined) setMeetingDetected(Boolean(res.meetingDetected));
+    });
 
     const messageListener = (msg: any) => {
       if (!msg || !msg.type) return;
@@ -173,27 +232,35 @@ export function useCopilot() {
       }
     };
 
-    if (ext && ext.runtime?.onMessage) ext.runtime.onMessage.addListener(messageListener);
-    if (ext && ext.storage?.onChanged) ext.storage.onChanged.addListener(storageListener);
+    try {
+      if (isExtAlive() && ext?.runtime?.onMessage) ext.runtime.onMessage.addListener(messageListener);
+      if (isExtAlive() && ext?.storage?.onChanged) ext.storage.onChanged.addListener(storageListener);
+    } catch {}
 
     // Fallback: Poll storage because Chrome blocks onChanged/onMessage in web-accessible iframes
     const pollInterval = setInterval(() => {
-      if (ext && ext.storage?.local) {
-        ext.storage.local.get(["transcript", "copilot_state", "currentMeetingId", "meetingTitle", "authToken", "authState", "backendStarting", "poweredBy", "mm_consent_granted", "meetingDetected"], (res: any) => {
-          if (res.transcript && Array.isArray(res.transcript)) {
-            setTranscriptLines(prev => {
-              if (prev.length === res.transcript.length) {
-                if (prev.length === 0) return prev;
-                const lastPrev = prev[prev.length - 1];
-                const lastRes = res.transcript[res.transcript.length - 1];
-                if (lastPrev?.text === lastRes?.text && lastPrev?.speaker === lastRes?.speaker && lastPrev?.timestamp === lastRes?.timestamp) {
-                  return prev;
-                }
+      if (!isExtAlive()) {
+        clearInterval(pollInterval);
+        return;
+      }
+      const ok = storageGet(["transcript", "copilot_state", "currentMeetingId", "meetingTitle", "authToken", "authState", "backendStarting", "poweredBy", "mm_consent_granted", "meetingDetected"], (res: any) => {
+        if (res.transcript && Array.isArray(res.transcript)) {
+          setTranscriptLines(prev => {
+            if (prev.length === res.transcript.length) {
+              if (prev.length === 0) return prev;
+              const lastPrev = prev[prev.length - 1];
+              const lastRes = res.transcript[res.transcript.length - 1];
+              if (lastPrev?.text === lastRes?.text && lastPrev?.speaker === lastRes?.speaker && lastPrev?.timestamp === lastRes?.timestamp) {
+                return prev;
               }
-              return res.transcript;
-            });
-          }
-          if (res.copilot_state) {
+            }
+            return res.transcript;
+          });
+        }
+        if (res.copilot_state) {
+          const serialized = JSON.stringify(res.copilot_state);
+          if (serialized !== lastCopilotStateJsonRef.current) {
+            lastCopilotStateJsonRef.current = serialized;
             if (res.copilot_state.suggestions && Array.isArray(res.copilot_state.suggestions)) {
               setSuggestions(res.copilot_state.suggestions);
             }
@@ -209,40 +276,35 @@ export function useCopilot() {
               setErrorMessage("");
             }
           }
-          if (res.currentMeetingId) {
-            setMeetingId(res.currentMeetingId);
-            setIsEnded(false);
-            setMeetingDetected(false);
-          } else {
-            setMeetingId((prevId) => {
-              if (prevId) setIsEnded(true);
-              return prevId;
-            });
-          }
-          if (res.meetingTitle) {
-            setMeetingTitle(res.meetingTitle);
-          }
-          if (res.authToken !== undefined) {
-            setAuthToken(res.authToken || "");
-          }
-          if (res.authState) setAuthState(res.authState);
-          setBackendStarting(!!res.backendStarting);
-          if (res.poweredBy) {
-            setPoweredBy(res.poweredBy);
-          }
-          if (res.mm_consent_granted !== undefined) {
-            setConsentGiven(Boolean(res.mm_consent_granted));
-          }
-          if (res.meetingDetected !== undefined) {
-            setMeetingDetected(Boolean(res.meetingDetected));
-          }
-        });
-      }
+        } else {
+          lastCopilotStateJsonRef.current = "";
+        }
+        if (res.currentMeetingId) {
+          setMeetingId(res.currentMeetingId);
+          setIsEnded(false);
+          setMeetingDetected(false);
+        } else {
+          setMeetingId((prevId) => {
+            if (prevId) setIsEnded(true);
+            return prevId;
+          });
+        }
+        if (res.meetingTitle) setMeetingTitle(res.meetingTitle);
+        if (res.authToken !== undefined) setAuthToken(res.authToken || "");
+        if (res.authState) setAuthState(res.authState);
+        setBackendStarting(!!res.backendStarting);
+        if (res.poweredBy) setPoweredBy(res.poweredBy);
+        if (res.mm_consent_granted !== undefined) setConsentGiven(Boolean(res.mm_consent_granted));
+        if (res.meetingDetected !== undefined) setMeetingDetected(Boolean(res.meetingDetected));
+      });
+      if (!ok) clearInterval(pollInterval);
     }, 1000);
 
     return () => {
-      if (ext && ext.runtime?.onMessage) ext.runtime.onMessage.removeListener(messageListener);
-      if (ext && ext.storage?.onChanged) ext.storage.onChanged.removeListener(storageListener);
+      try {
+        if (isExtAlive() && ext?.runtime?.onMessage) ext.runtime.onMessage.removeListener(messageListener);
+        if (isExtAlive() && ext?.storage?.onChanged) ext.storage.onChanged.removeListener(storageListener);
+      } catch {}
       clearInterval(pollInterval);
     };
   }, []);
@@ -254,16 +316,12 @@ export function useCopilot() {
 
     const wakeAndCheck = async () => {
       try {
-        if (ext && ext.runtime?.sendMessage) {
-          ext.runtime.sendMessage({ type: "WAKE_SERVER" });
-        }
+        sendRuntimeMessage({ type: "WAKE_SERVER" });
         const res = await fetch(`${getBaseUrlBackend()}/health`, { cache: "no-store" });
         if (res.ok) {
           if (isMounted) {
             setBackendStarting(false);
-            if (ext && ext.storage?.local) {
-              ext.storage.local.remove(["backendStarting"]);
-            }
+            storageRemove(["backendStarting"]);
           }
           if (pollTimer) {
             clearInterval(pollTimer);
@@ -325,10 +383,9 @@ export function useCopilot() {
     }, 25000);
 
     try {
-      if (ext && ext.runtime?.sendMessage) {
-        ext.runtime.sendMessage({ type: actionType, meetingId }, (res: any) => {
+      if (isExtAlive() && ext?.runtime?.sendMessage) {
+        sendRuntimeMessage({ type: actionType, meetingId }, (res: any) => {
           clearTimeout(safetyTimer);
-          void ext.runtime?.lastError;
           if (isEndAction) {
             setIsEnding(false);
           } else {
@@ -356,19 +413,13 @@ export function useCopilot() {
   const grantConsent = () => {
     setConsentGiven(true);
     try { localStorage.setItem("mm_consent_granted", "true"); } catch {}
-    if (ext && ext.storage?.local) {
-      ext.storage.local.set({ mm_consent_granted: true });
-    }
-    if (ext && ext.runtime?.sendMessage) {
-      ext.runtime.sendMessage({ type: "GRANT_CONSENT" });
-    }
+    storageSet({ mm_consent_granted: true });
+    sendRuntimeMessage({ type: "GRANT_CONSENT" });
   };
 
   const clearTranscript = () => {
     setTranscriptLines([]);
-    if (ext && ext.storage?.local) {
-      ext.storage.local.set({ transcript: [] });
-    }
+    storageSet({ transcript: [] });
   };
 
   const clearError = () => setErrorMessage("");

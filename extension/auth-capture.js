@@ -42,11 +42,16 @@ window.addEventListener("message", (event) => {
 
   const onSet = replySuccess;
 
-  if (typeof chrome !== 'undefined' && chrome.storage?.local) {
-    chrome.storage.local.set(data, onSet);
-  } else {
-    browser.storage.local.set(data).then(onSet).catch(e => console.error(e));
-  }
+  try {
+    if (typeof chrome !== 'undefined' && chrome.runtime?.id && chrome.storage?.local) {
+      chrome.storage.local.set(data, () => {
+        void chrome.runtime?.lastError;
+        onSet();
+      });
+    } else if (typeof browser !== 'undefined' && browser.storage?.local) {
+      browser.storage.local.set(data).then(onSet).catch(e => console.error(e));
+    }
+  } catch (e) {}
 });
 
 // Announce presence so the page can immediately handshake without race conditions

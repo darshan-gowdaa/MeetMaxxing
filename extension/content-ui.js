@@ -11,14 +11,17 @@ var visibilityAttachInterval = null;
 var autoCcInterval = null;
 
 // Rehydrate consent from storage.local if available
-if (typeof chrome !== "undefined" && chrome.storage?.local) {
-  chrome.storage.local.get(["mm_consent_granted"], (res) => {
-    if (res?.mm_consent_granted) {
-      consentGiven = true;
-      window.consentGiven = true;
-      try { localStorage.setItem("mm_consent_granted", "true"); } catch (e) {}
-    }
-  });
+if (typeof chrome !== "undefined" && chrome.runtime?.id && chrome.storage?.local) {
+  try {
+    chrome.storage.local.get(["mm_consent_granted"], (res) => {
+      void chrome.runtime?.lastError;
+      if (res?.mm_consent_granted) {
+        consentGiven = true;
+        window.consentGiven = true;
+        try { localStorage.setItem("mm_consent_granted", "true"); } catch (e) {}
+      }
+    });
+  } catch (e) {}
 }
 
 function isConsentGiven() {
@@ -84,8 +87,12 @@ function showConsentUI(onAccept) {
     consentGiven = true;
     window.consentGiven = true;
     try { localStorage.setItem("mm_consent_granted", "true"); } catch (e) {}
-    if (typeof chrome !== "undefined" && chrome.storage?.local) {
-      chrome.storage.local.set({ mm_consent_granted: true });
+    if (typeof chrome !== "undefined" && chrome.runtime?.id && chrome.storage?.local) {
+      try {
+        chrome.storage.local.set({ mm_consent_granted: true }, () => {
+          void chrome.runtime?.lastError;
+        });
+      } catch (e) {}
     }
     if (typeof safeSendMessage === "function") {
       safeSendMessage({ type: "GRANT_CONSENT" });

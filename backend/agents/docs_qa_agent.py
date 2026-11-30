@@ -103,7 +103,13 @@ async def run_docs_qa_agent(
         }
 
     used_indices = result.get("sources_used", list(range(len(sources))))
-    cited_sources = [sources[i] for i in used_indices if i < len(sources)]
+    if not isinstance(used_indices, list):
+        used_indices = []
+    cited_sources = [
+        sources[i]
+        for i in used_indices
+        if isinstance(i, int) and not isinstance(i, bool) and 0 <= i < len(sources)
+    ]
 
     from ..services.guardrails import validate_memory_output
 

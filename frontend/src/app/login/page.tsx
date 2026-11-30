@@ -33,45 +33,52 @@ export default function LoginPage() {
 
   const handleGoogle = async () => {
     setLoading(true); setError("");
-    const { error } = await supabase.auth.signInWithOAuth({
-      provider: "google",
-      options: { redirectTo: `${origin}/auth/callback?next=${encodeURIComponent(next)}` },
-    });
-    if (error) { setError(error.message); setLoading(false); }
+    try {
+      const { error } = await supabase.auth.signInWithOAuth({
+        provider: "google",
+        options: { redirectTo: `${origin}/auth/callback?next=${encodeURIComponent(next)}` },
+      });
+      if (error) { setError(error.message); setLoading(false); }
+    } catch (err: unknown) {
+      setError((err as Error)?.message || "Google sign in failed");
+      setLoading(false);
+    }
   };
 
   const handleEmailAuth = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoading(true); setError(""); setSuccess("");
-    
-    if (mode === "signin") {
-      const { error } = await supabase.auth.signInWithPassword({ email, password });
-      if (error) setError(error.message); else router.push(next);
-    } else if (mode === "signup") {
-      if (name.trim().length < 2) {
-        setError("Display name must be at least 2 characters.");
-        setLoading(false);
-        return;
-      }
-      if (!isValidPassword(password)) {
-        setError("Please meet all password requirements.");
-        setLoading(false);
-        return;
-      }
-      const { data, error } = await supabase.auth.signUp({ 
-        email, password, options: { 
-          data: { name: name.trim() },
-          emailRedirectTo: `${origin}/auth/callback?next=${encodeURIComponent(next)}` 
+    try {
+      if (mode === "signin") {
+        const { error } = await supabase.auth.signInWithPassword({ email, password });
+        if (error) setError(error.message); else router.push(next);
+      } else if (mode === "signup") {
+        if (name.trim().length < 2) {
+          setError("Display name must be at least 2 characters.");
+          return;
         }
-      });
-      if (error) setError(error.message);
-      else if (data?.session) router.push(next);
-      else setSuccess("Check your email for the confirmation link!");
-    } else if (mode === "forgot") {
-      const { error } = await supabase.auth.resetPasswordForEmail(email, { redirectTo: `${origin}/reset-password` });
-      if (error) setError(error.message); else setSuccess("Password reset email sent!");
+        if (!isValidPassword(password)) {
+          setError("Please meet all password requirements.");
+          return;
+        }
+        const { data, error } = await supabase.auth.signUp({ 
+          email, password, options: { 
+            data: { name: name.trim() },
+            emailRedirectTo: `${origin}/auth/callback?next=${encodeURIComponent(next)}` 
+          }
+        });
+        if (error) setError(error.message);
+        else if (data?.session) router.push(next);
+        else setSuccess("Check your email for the confirmation link");
+      } else if (mode === "forgot") {
+        const { error } = await supabase.auth.resetPasswordForEmail(email, { redirectTo: `${origin}/reset-password` });
+        if (error) setError(error.message); else setSuccess("Password reset email sent");
+      }
+    } catch (err: unknown) {
+      setError((err as Error)?.message || "Authentication failed. Please try again.");
+    } finally {
+      setLoading(false);
     }
-    setLoading(false);
   };
 
   return (

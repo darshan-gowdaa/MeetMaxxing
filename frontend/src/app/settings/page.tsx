@@ -90,15 +90,22 @@ export default function GeneralPreferences() {
   const token = session?.access_token;
   const { showMessage } = useSnackbar();
 
-  const [settings, setSettings] = useState<GeneralSettings>(readCachedSettings);
+  const [settings, setSettings] = useState<GeneralSettings>(DEFAULT_SETTINGS);
   const [saving, setSaving] = useState(false);
   const [resetting, setResetting] = useState(false);
+
+  useEffect(() => {
+    setSettings(readCachedSettings());
+  }, []);
 
   // Sync with backend on mount
   useEffect(() => {
     if (!token) return;
     fetch(`${API_URL}/api/settings/`, { headers: { Authorization: `Bearer ${token}` } })
-      .then(res => res.json())
+      .then(res => {
+        if (!res.ok) throw new Error("Failed to fetch settings");
+        return res.json();
+      })
       .then(data => {
         setSettings(prev => {
           const updated: GeneralSettings = {

@@ -2,6 +2,7 @@
 API Keys management endpoints.
 """
 
+import asyncio
 from datetime import UTC, datetime
 import hashlib
 import time
@@ -64,14 +65,26 @@ async def async_status_check(key_id: str, provider_id: str, plaintext_key: str):
             val_res, "error_message", val_res[1] if len(val_res) > 1 else ""
         )
 
-    supabase = get_supabase_admin()
-    supabase.table("user_api_keys").update(
-        {
-            "status": status,
-            "last_checked_at": datetime.now(UTC).isoformat(),
-            "last_error_message_safe": error_msg if status != "valid" else None,
-        }
-    ).eq("id", key_id).execute()
+    try:
+        supabase = get_supabase_admin()
+        await asyncio.to_thread(
+            lambda: (
+                supabase.table("user_api_keys")
+                .update(
+                    {
+                        "status": status,
+                        "last_checked_at": datetime.now(UTC).isoformat(),
+                        "last_error_message_safe": (
+                            error_msg if status != "valid" else None
+                        ),
+                    }
+                )
+                .eq("id", key_id)
+                .execute()
+            )
+        )
+    except Exception as e:
+        logger.warning("[BYOK] Background status update failed for {}: {}", key_id, e)
 
 
 class PreflightTestRequest(BaseModel):
@@ -188,7 +201,12 @@ async def _fetch_user_models_for_provider(provider_id: str, user_id: str) -> dic
         (k for k in keys if k.get("is_default_for_provider")),
         keys[0],
     )
-    plaintext_key = _decrypt_key(key_record)
+    try:
+        plaintext_key = _decrypt_key(key_record)
+    except Exception:
+        raise HTTPException(
+            400, "Stored API key cannot be decrypted; please remove and re-add it."
+        )
 
     cache_key = f"{pid}:{hashlib.sha256(plaintext_key.encode()).hexdigest()[:16]}"
     cached = get_cached_models(cache_key)
@@ -242,7 +260,8 @@ async def add_key(
     background_tasks: BackgroundTasks,
     user: dict = Depends(get_current_user),
 ):
-    provider_id, key = data.get("provider_id"), data.get("key")
+    provider_id = str(data.get("provider_id") or "").strip().lower()
+    key = data.get("key")
     if not provider_id or not key:
         raise HTTPException(400, "Missing data")
 
@@ -299,7 +318,12 @@ async def check_status(key_id: str, user: dict = Depends(get_current_user)):
     if not res.data:
         raise HTTPException(404, "Not found")
 
-    pt = _decrypt_key(res.data[0])
+    try:
+        pt = _decrypt_key(res.data[0])
+    except Exception:
+        raise HTTPException(
+            400, "Stored API key cannot be decrypted; please remove and re-add it."
+        )
     provider = REGISTRY.get(res.data[0]["provider_id"])
     t0 = time.perf_counter()
     if provider and hasattr(provider, "validate"):
@@ -394,7 +418,7 @@ async def update_model_preferences(
     if model_id is not None:
         data["model_id"] = model_id
     if provider_credential_id is not None:
-        data["provider_credential_id"] = provider_credential_id
+        data["provider_credential_id"] = provider_credential_id or None
 
     res = (
         supabase.table("user_model_preferences")

@@ -89,6 +89,7 @@ const ext = (() => {
     return new Promise((resolve) => {
       try {
         api.tabs.query(queryInfo, (result) => {
+          void api.runtime?.lastError;
           if (typeof callback === "function") callback(result || []);
           resolve(result || []);
         });
@@ -106,7 +107,26 @@ const ext = (() => {
     }
     return new Promise((resolve) => {
       try {
-        api.tabs.create(createProperties, resolve);
+        api.tabs.create(createProperties, (tab) => {
+          void api.runtime?.lastError;
+          resolve(tab);
+        });
+      } catch (e) {
+        resolve(null);
+      }
+    });
+  };
+
+  const updateTab = (tabId, updateProperties) => {
+    if (isFx) {
+      return api.tabs.update(tabId, updateProperties);
+    }
+    return new Promise((resolve) => {
+      try {
+        api.tabs.update(tabId, updateProperties, (tab) => {
+          void api.runtime?.lastError;
+          resolve(tab || null);
+        });
       } catch (e) {
         resolve(null);
       }
@@ -122,7 +142,7 @@ const ext = (() => {
     setRefreshAlarm,
     onActionClicked,
     runtime: api.runtime,
-    tabs: Object.assign({}, api.tabs, { query: queryTabs, create: createTab }),
+    tabs: Object.assign({}, api.tabs, { query: queryTabs, create: createTab, update: updateTab }),
     storageOnChanged: api.storage.onChanged,
   };
 })();

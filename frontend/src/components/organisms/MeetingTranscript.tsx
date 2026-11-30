@@ -436,7 +436,7 @@ export default function MeetingTranscript({
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search dialogue, speaker, or keyword..."
+                placeholder="Search transcript"
                 className="w-full pl-10 pr-9 py-2 bg-surface-container-low rounded-full text-xs sm:text-sm text-text placeholder:text-text-muted border border-outline-variant/20 focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary/40 transition-all"
               />
               {searchQuery && (

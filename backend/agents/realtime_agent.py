@@ -49,11 +49,15 @@ def _format_window(chunks: list[dict]) -> str:
         return "No transcript yet."
     lines = []
     for chunk in chunks:
-        ts = chunk.get("timestamp_ms", 0)
+        raw_ts = chunk.get("timestamp_ms")
+        try:
+            ts = max(0, int(raw_ts if raw_ts is not None else 0))
+        except (TypeError, ValueError):
+            ts = 0
         mins = ts // 60000
         secs = (ts % 60000) // 1000
         lines.append(
-            f"[{mins:02d}:{secs:02d}] {chunk.get('speaker', 'Unknown')}: {chunk.get('text', '')}"
+            f"[{mins:02d}:{secs:02d}] {chunk.get('speaker') or 'Unknown'}: {chunk.get('text') or ''}"
         )
     return "\n".join(lines)
 

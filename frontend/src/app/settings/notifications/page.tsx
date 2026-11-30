@@ -68,10 +68,14 @@ export default function NotificationsPage() {
   const token = session?.access_token;
   const { showMessage } = useSnackbar();
   
-  const [notifs, setNotifs] = useState<Notifications>(readCachedNotifs);
+  const [notifs, setNotifs] = useState<Notifications>(DEFAULT_NOTIFS);
   const [loading, setLoading] = useState(false);
   const [testBusy, setTestBusy] = useState(false);
   const [permissionState, setPermissionState] = useState<"default" | "granted" | "denied" | "unsupported">("default");
+
+  useEffect(() => {
+    setNotifs(readCachedNotifs());
+  }, []);
 
   // Detect browser notification permission status on mount
   useEffect(() => {
@@ -104,6 +108,7 @@ export default function NotificationsPage() {
         const res = await fetch(`${API_URL}/api/settings/`, {
           headers: { Authorization: `Bearer ${token}` }
         });
+        if (!res.ok) return;
         const data = await res.json();
         if (data.notifications) {
           const remote = data.notifications;
@@ -220,7 +225,7 @@ export default function NotificationsPage() {
         if (Notification.permission === "granted") {
           try {
             new Notification("MeetMaxxing Alert Test", {
-              body: "Your notifications are configured and active! Meeting prep briefings and action item digests will arrive on schedule.",
+              body: "Notifications are configured and active. Meeting prep briefings and action item digests will arrive on schedule.",
               icon: "/icon.png",
             });
           } catch (e) {
@@ -231,7 +236,7 @@ export default function NotificationsPage() {
           setPermissionState(res);
           if (res === "granted") {
             new Notification("MeetMaxxing Alert Test", {
-              body: "Desktop alerts verified and active!",
+              body: "Desktop alerts verified and active",
               icon: "/icon.png",
             });
           }

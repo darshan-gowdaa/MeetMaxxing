@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useCallback } from "react";
+import { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { fetchMeetings, deleteMeeting, updateMeeting } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
@@ -31,9 +31,11 @@ export function useDashboardManager() {
   const { session, loading: authLoading } = useAuth();
   const { showMessage } = useSnackbar();
 
-  // Instant optimistic render from cache if available
-  const [meetings, setMeetings] = useState<Meeting[]>(() => getCachedMeetings() || []);
-  const [loading, setLoading] = useState<boolean>(() => !getCachedMeetings());
+  // Hydrate cached meetings client-side after mount to keep SSR markup consistent
+  const [meetings, setMeetings] = useState<Meeting[]>([]);
+  const [loading, setLoading] = useState<boolean>(true);
+  const meetingsCountRef = useRef(0);
+  meetingsCountRef.current = meetings.length;
   const [error, setError] = useState("");
   const [search, setSearch] = useState("");
   const [sortBy, setSortBy] = useState<"date" | "name" | "duration">("date");
@@ -43,9 +45,17 @@ export function useDashboardManager() {
   const [editTarget, setEditTarget] = useState<Meeting | null>(null);
   const [editBusy, setEditBusy] = useState(false);
 
+  useEffect(() => {
+    const cached = getCachedMeetings();
+    if (cached && cached.length > 0) {
+      setMeetings(cached);
+      meetingsCountRef.current = cached.length;
+      setLoading(false);
+    }
+  }, []);
+
   const load = useCallback((token?: string) => {
-    // Only show loading skeletons if we don't have any cached data already showing
-    if (meetings.length === 0) {
+    if (meetingsCountRef.current === 0) {
       setLoading(true);
     }
     fetchMeetings(token)
@@ -60,13 +70,12 @@ export function useDashboardManager() {
         setError("");
       })
       .catch((err) => {
-        // If we already have cached data showing, don't flash an error screen on transient network glitches
-        if (meetings.length === 0) {
+        if (meetingsCountRef.current === 0) {
           setError(err.message || "Failed to load meetings");
         }
       })
       .finally(() => setLoading(false));
-  }, [meetings.length]);
+  }, []);
 
   useEffect(() => {
     if (authLoading) return;

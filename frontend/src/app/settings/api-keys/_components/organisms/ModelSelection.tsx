@@ -261,7 +261,10 @@ export function ModelSelection({
     fetch(`${API_URL}/api-keys/model-preferences`, {
       headers: { Authorization: `Bearer ${token}` },
     })
-      .then((res) => res.json())
+      .then((res) => {
+        if (!res.ok) throw new Error("Failed to fetch model preferences");
+        return res.json();
+      })
       .then((data) => {
         setMode(data.mode || "manual");
         if (data.model_id) {

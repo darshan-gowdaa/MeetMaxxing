@@ -96,11 +96,32 @@ export default function ExtensionAuthPage() {
  };
  }, [session?.access_token, session?.refresh_token]);
 
- const handleCopy = () => {
+ const handleCopy = async () => {
  if (!session?.access_token) return;
- navigator.clipboard.writeText(session.access_token);
+ try {
+ if (navigator.clipboard?.writeText) {
+ await navigator.clipboard.writeText(session.access_token);
+ } else {
+ throw new Error("Clipboard API unavailable");
+ }
  setCopied(true);
  setTimeout(() => setCopied(false), 2000);
+ } catch {
+ try {
+ const ta = document.createElement("textarea");
+ ta.value = session.access_token;
+ ta.style.position = "fixed";
+ ta.style.opacity = "0";
+ document.body.appendChild(ta);
+ ta.select();
+ const ok = document.execCommand("copy");
+ document.body.removeChild(ta);
+ if (ok) {
+ setCopied(true);
+ setTimeout(() => setCopied(false), 2000);
+ }
+ } catch {}
+ }
  };
 
  const handleGoogleSignIn = async () => {
@@ -151,7 +172,7 @@ export default function ExtensionAuthPage() {
         <div className="w-16 h-16 bg-success-container rounded-[20px] flex items-center justify-center mx-auto animate-fade-scale">
           <RiCheckLine className="w-8 h-8 text-on-success-container"/>
         </div>
-        <p className="text-success font-extrabold text-lg">Successfully connected!</p>
+        <p className="text-success font-extrabold text-lg">Connected</p>
         <p className="text-text-muted text-sm md:text-base font-medium">
           You can close this tab and go back to your meeting.
         </p>
@@ -181,7 +202,7 @@ export default function ExtensionAuthPage() {
           className="w-full h-12 md:h-14 bg-primary text-on-primary font-bold rounded-full flex items-center justify-center gap-2 hover:-translate-y-0.5 hover:shadow-lg active:scale-[0.97] transition-all"
         >
           {copied ? <RiCheckLine className="w-5 h-5"/> : <RiFileCopyLine className="w-5 h-5"/>}
-          {copied ? "Copied!" : "Copy Token"}
+          {copied ? "Copied" : "Copy Token"}
         </button>
         <button
           onClick={() => {

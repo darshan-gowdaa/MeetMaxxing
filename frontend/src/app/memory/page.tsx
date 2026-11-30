@@ -59,7 +59,7 @@ export default function MemoryPage() {
           <RiSearchLine className="absolute left-4 top-1/2 -translate-y-1/2 w-4 h-4 text-text-muted pointer-events-none" aria-hidden="true" />
           <input
             type="text"
-            placeholder="Ask your meeting memory…"
+            placeholder="Search meeting memory"
             aria-label="Ask your meeting memory"
             value={query}
             autoFocus

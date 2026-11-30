@@ -15,8 +15,9 @@ window.meetingId = meetingId;
 window.meetingStartTime = meetingStartTime;
 
 function isActuallyInCall() {
-  // If we are on an explicit leave page, not in call
+  // If we are on an explicit leave page or pre-join screen, not in call
   if (document.querySelector('[data-is-leave-page="true"]')) return false;
+  if (document.querySelector('div[data-is-prejoin="true"], div[jscontroller="H4pA6c"]')) return false;
 
   // ── 1. Leave / hangup button (red button) ──────────────────────────────────
   // Check aria-labels, tooltips, jsname, class, and the universal red end-call SVG
@@ -42,9 +43,8 @@ function isActuallyInCall() {
 
   // ── 3. Room URL with active meeting controls and NO lobby elements ──────────
   // Meet room URLs follow /xxx-yyyy-zzz or similar format
-  const isRoomUrl = /^\/[a-z0-9\-]{8,}/i.test(location.pathname)
-    && !location.pathname.includes("landing")
-    && !location.pathname.includes("home");
+  const isRoomUrl = /^\/[a-z]{3,}-[a-z]{4}-[a-z]{3}/i.test(location.pathname)
+    || (/^\/[a-z0-9\-]{8,}/i.test(location.pathname) && !/^\/(landing|home|new|about)\b/i.test(location.pathname));
 
   if (isRoomUrl) {
     // Check if any lobby button is present
@@ -72,15 +72,14 @@ function isActuallyInCall() {
     }
 
     if (!hasLobbyBtn && !hasLobbyHeading) {
-      // In-call buttons: mic, camera, captions, raise hand, chat, people, options
-      const inCallButtons = document.querySelectorAll(
-        'button[aria-label*="microphone" i], button[aria-label*="camera" i],' +
+      // Require call-only controls (captions/hand/chat/people), not just mic/camera which appear in non-English pre-join lobbies
+      const callOnlyControls = document.querySelectorAll(
         'button[aria-label*="caption" i], button[aria-label*="hand" i],' +
         'button[aria-label*="chat" i], button[aria-label*="people" i],' +
-        'button[data-tooltip*="microphone" i], button[data-tooltip*="camera" i],' +
-        'button[data-tooltip*="caption" i], button[data-tooltip*="hand" i]'
+        'button[data-tooltip*="caption" i], button[data-tooltip*="hand" i],' +
+        'button[jsname="r8qRAd"], button[jsname="A5il2e"]'
       );
-      if (inCallButtons.length >= 2) return true;
+      if (callOnlyControls.length >= 1) return true;
     }
   }
 
@@ -228,7 +227,7 @@ function endMeeting() {
 
 function detectMeetingState() {
   const onMeetRoom = location.hostname.includes("meet.google.com") && location.pathname.length > 4 &&
-                     !location.pathname.includes("landing") && !location.pathname.includes("home");
+                     !/^\/(landing|home|new|about)\b/i.test(location.pathname);
   if (!onMeetRoom) {
     stopStatePolling();
     if (isInCallSession || meetingId) endMeeting();
@@ -261,20 +260,22 @@ function detectMeetingState() {
   }
 }
 
-// Periodic polling — detects call state when Meet SPA renders asynchronously.
-// Stops automatically once isInCallSession is confirmed.
+// Periodic polling — detects call state when Meet SPA renders asynchronously or user waits in lobby.
+// Stops automatically once isInCallSession is confirmed or user navigates off room URL.
 function startStatePolling() {
   if (stateDetectInterval) return;
   let attempts = 0;
   stateDetectInterval = setInterval(() => {
     attempts++;
-    // Give up after 90s (45 × 2s) — avoids permanent interval on non-call pages
-    if (attempts > 45) { stopStatePolling(); return; }
-    if (!isInCallSession) {
-      detectMeetingState();
-    } else {
+    const onMeetRoom = location.hostname.includes("meet.google.com") && location.pathname.length > 4 &&
+                       !/^\/(landing|home|new|about)\b/i.test(location.pathname);
+    if (!onMeetRoom || isInCallSession) {
       stopStatePolling();
+      return;
     }
+    // After 90s in lobby, back off to every 6s (attempts % 3 === 0) so long "Ask to join" waits still activate
+    if (attempts > 45 && attempts % 3 !== 0) return;
+    detectMeetingState();
   }, 2000);
 }
 
@@ -326,10 +327,16 @@ if (extRuntime?.onMessage) {
 detectMeetingState();
 
 let lastUrl = location.href;
+let lastPathname = location.pathname;
 function handleUrlChange() {
   if (location.href !== lastUrl) {
+    const pathnameChanged = location.pathname !== lastPathname;
     lastUrl = location.href;
+    lastPathname = location.pathname;
     stopStatePolling();
+    if (pathnameChanged && (isInCallSession || meetingId)) {
+      endMeeting();
+    }
     detectMeetingState();
   }
 }

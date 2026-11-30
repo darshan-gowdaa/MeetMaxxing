@@ -13,8 +13,12 @@ const extApi = () =>
 const report401 = () => {
   try {
     const ext = extApi();
-    ext?.runtime?.sendMessage({ type: "REPORT_401" });
-  } catch (e) {}
+    if (!ext?.runtime?.id || !ext.runtime.sendMessage) return;
+    const p = ext.runtime.sendMessage({ type: "REPORT_401" }, () => {
+      void ext.runtime?.lastError;
+    });
+    if (p && typeof p.catch === "function") p.catch(() => {});
+  } catch {}
 };
 
 export function ContextAgent({
@@ -63,10 +67,19 @@ export function ContextAgent({
       const refreshResult = await new Promise<any>((resolve) => {
         const timeout = setTimeout(() => resolve(null), 8000);
         try {
-          ext?.runtime?.sendMessage({ type: "REFRESH_AUTH" }, (result: any) => {
+          if (!ext?.runtime?.id || !ext.runtime.sendMessage) {
+            clearTimeout(timeout);
+            resolve(null);
+            return;
+          }
+          const maybePromise = ext.runtime.sendMessage({ type: "REFRESH_AUTH" }, (result: any) => {
+            void ext.runtime?.lastError;
             clearTimeout(timeout);
             resolve(result);
           });
+          if (maybePromise && typeof maybePromise.then === "function") {
+            maybePromise.then((result: any) => { clearTimeout(timeout); resolve(result); }).catch(() => { clearTimeout(timeout); resolve(null); });
+          }
         } catch {
           clearTimeout(timeout);
           resolve(null);
@@ -76,10 +89,19 @@ export function ContextAgent({
         const stored = await new Promise<any>((resolve) => {
           const timeout = setTimeout(() => resolve({}), 3000);
           try {
-            ext?.storage?.local?.get(["authToken"], (data: any) => {
+            if (!ext?.runtime?.id || !ext?.storage?.local) {
               clearTimeout(timeout);
-              resolve(data);
+              resolve({});
+              return;
+            }
+            const maybePromise = ext.storage.local.get(["authToken"], (data: any) => {
+              void ext.runtime?.lastError;
+              clearTimeout(timeout);
+              resolve(data || {});
             });
+            if (maybePromise && typeof maybePromise.then === "function") {
+              maybePromise.then((data: any) => { clearTimeout(timeout); resolve(data || {}); }).catch(() => { clearTimeout(timeout); resolve({}); });
+            }
           } catch {
             clearTimeout(timeout);
             resolve({});
@@ -218,7 +240,7 @@ export function ContextAgent({
                     <i className="ri-search-line absolute left-3 top-1/2 -translate-y-1/2 text-text-muted text-[12px]" />
                     <input
                       type="text"
-                      placeholder="Search context..."
+                      placeholder="Search context"
                       value={fileSearch}
                       onChange={(e) => setFileSearch(e.target.value)}
                       className="w-full bg-surface rounded-[16px] text-[12px] font-medium pl-8 pr-3 py-2 text-text outline-none focus:ring-1 focus:ring-primary transition-all"
@@ -336,7 +358,7 @@ export function ContextAgent({
               onChange={(e) => { setQuery(e.target.value); if (inputRef.current) inputRef.current.style.height = "auto"; e.target.style.height = `${Math.min(e.target.scrollHeight, 120)}px`; }}
               onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submitQuery(query); } }}
               rows={1}
-              placeholder="Ask anything..."
+              placeholder="Ask about your documents"
               className="flex-1 bg-transparent border-none py-1.5 min-h-[24px] max-h-[120px] resize-none text-[13px] text-text outline-none placeholder:text-text-muted custom-scrollbar"
             />
             {loadingChat ? (

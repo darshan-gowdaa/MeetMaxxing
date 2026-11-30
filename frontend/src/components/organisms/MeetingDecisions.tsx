@@ -17,11 +17,12 @@ interface MeetingDecisionsProps {
 export default function MeetingDecisions({ decisions }: MeetingDecisionsProps) {
   const [copied, setCopied] = useState(false);
 
-  const hasDecisions = Boolean(decisions && decisions.length > 0);
+  const safeDecisions = Array.isArray(decisions) ? decisions : [];
+  const hasDecisions = safeDecisions.length > 0;
 
   const handleCopy = async () => {
-    if (!decisions || decisions.length === 0) return;
-    const text = decisions
+    if (!hasDecisions) return;
+    const text = safeDecisions
       .map((dec, idx) => {
         const d = typeof dec === "string" ? { text: dec, decided_by: "", confidence: "" } : (dec || { text: "", decided_by: "", confidence: "" });
         const decText = typeof d.text === "string" ? d.text : JSON.stringify(d.text ?? "");
@@ -54,7 +55,7 @@ export default function MeetingDecisions({ decisions }: MeetingDecisionsProps) {
                 Key Decisions
               </h2>
               <span className="text-[11px] font-semibold text-text-muted bg-surface-container-high rounded-full px-2.5 py-0.5">
-                {decisions?.length ?? 0}
+                {safeDecisions.length}
               </span>
             </div>
             <p className="text-xs text-text-muted mt-0.5">
@@ -98,7 +99,7 @@ export default function MeetingDecisions({ decisions }: MeetingDecisionsProps) {
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-          {decisions!.map((dec, idx) => {
+          {safeDecisions.map((dec, idx) => {
             const d =
               typeof dec === "string"
                 ? { text: dec, decided_by: "", confidence: "" }

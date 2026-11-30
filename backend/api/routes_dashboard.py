@@ -153,6 +153,8 @@ async def update_meeting(
 
     allowed = {"title", "summary"}
     safe_updates = {k: v for k, v in updates.items() if k in allowed}
+    if not safe_updates:
+        raise HTTPException(status_code=400, detail="No valid fields to update")
     result = await asyncio.to_thread(
         lambda: (
             supabase.table("meetings")

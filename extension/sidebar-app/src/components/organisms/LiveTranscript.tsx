@@ -42,7 +42,7 @@ export function LiveTranscript({ transcriptLines, onClear }: { transcriptLines: 
             <i className="ri-search-line absolute left-2 top-1/2 -translate-y-1/2 text-text-muted text-[10px]" />
             <input
               type="text"
-              placeholder="Search…"
+              placeholder="Search"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               className="bg-surface-container-highest border border-border rounded-full text-[11px] font-medium text-text py-1 pl-6 pr-6 outline-none focus:border-primary/50 transition-colors w-24 placeholder:text-text-muted"

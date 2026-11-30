@@ -89,8 +89,14 @@ async def get_user_from_token(token: str) -> dict:
         user = user_resp.user
 
         try:
-            payload = jwt.decode(token, options={"verify_signature": False})
-            org_id = payload.get("app_metadata", {}).get("org_id", user.id)
+            payload = jwt.decode(
+                token, "", options={"verify_signature": False, "verify_aud": False}
+            )
+            org_id = (
+                (payload.get("app_metadata") or {}).get("org_id", user.id)
+                if isinstance(payload, dict)
+                else user.id
+            )
         except Exception:
             org_id = user.id
 

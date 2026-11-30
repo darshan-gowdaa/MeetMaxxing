@@ -105,7 +105,10 @@ async def run_scheduler_agent(
                 hour=10, minute=0, second=0, microsecond=0
             )
     else:
-        offset_days = int(event_plan.get("suggested_date_offset_days", 5) or 5)
+        try:
+            offset_days = int(event_plan.get("suggested_date_offset_days") or 5)
+        except (TypeError, ValueError):
+            offset_days = 5
         event_start = (datetime.now(UTC) + timedelta(days=offset_days)).replace(
             hour=10, minute=0, second=0, microsecond=0
         )
@@ -116,10 +119,18 @@ async def run_scheduler_agent(
     elif event_start.weekday() == 6:  # sunday -> monday
         event_start += timedelta(days=1)
 
-    chosen_duration = int(event_plan.get("duration_minutes") or default_duration or 30)
+    try:
+        chosen_duration = int(
+            event_plan.get("duration_minutes") or default_duration or 30
+        )
+    except (TypeError, ValueError):
+        chosen_duration = int(default_duration or 30)
     event_end = event_start + timedelta(minutes=chosen_duration)
     final_attendees = list(
-        set(event_plan.get("attendees", []) + (suggested_attendees or attendee_emails))
+        set(
+            (event_plan.get("attendees") or [])
+            + (suggested_attendees or attendee_emails)
+        )
     )
 
     calendar_payload = {

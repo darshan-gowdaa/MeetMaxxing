@@ -18,32 +18,37 @@ export function useSelectableGrid<T>({
   onDelete,
   groupBy
 }: UseSelectableGridProps<T>) {
-  const [selectedKeys, setSelectedKeys] = useState<Set<string>>(() => {
-    if (typeof sessionStorage !== "undefined" && storeKey) {
-      const saved = sessionStorage.getItem(`selection-${storeKey}`);
-      if (saved) return new Set(JSON.parse(saved));
-    }
-    return new Set();
-  });
+  const [selectedKeys, setSelectedKeys] = useState<Set<string>>(() => new Set());
   const [isDeleting, setIsDeleting] = useState(false);
   const [showDeleteDialog, setShowDeleteDialog] = useState(false);
   const [activeGroup, setActiveGroup] = useState<string>("");
-  
-  const [manualSelectionMode, setManualSelectionMode] = useState(() => {
-    if (typeof sessionStorage !== "undefined" && storeKey) {
-      return sessionStorage.getItem(`selection-mode-${storeKey}`) === "true";
+  const [manualSelectionMode, setManualSelectionMode] = useState(false);
+  const [hydratedKey, setHydratedKey] = useState<string>("");
+
+  useEffect(() => {
+    if (typeof sessionStorage === "undefined" || !storeKey) return;
+    try {
+      const saved = sessionStorage.getItem(`selection-${storeKey}`);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) setSelectedKeys(new Set(parsed));
+      }
+      setManualSelectionMode(sessionStorage.getItem(`selection-mode-${storeKey}`) === "true");
+    } catch {
+      sessionStorage.removeItem(`selection-${storeKey}`);
+    } finally {
+      setHydratedKey(storeKey);
     }
-    return false;
-  });
+  }, [storeKey]);
 
   const selectionMode = manualSelectionMode || selectedKeys.size > 0;
 
   useEffect(() => {
-    if (typeof sessionStorage !== "undefined" && storeKey) {
+    if (typeof sessionStorage !== "undefined" && storeKey && hydratedKey === storeKey) {
       sessionStorage.setItem(`selection-${storeKey}`, JSON.stringify(Array.from(selectedKeys)));
       sessionStorage.setItem(`selection-mode-${storeKey}`, manualSelectionMode.toString());
     }
-  }, [selectedKeys, manualSelectionMode, storeKey]);
+  }, [selectedKeys, manualSelectionMode, storeKey, hydratedKey]);
 
   useEffect(() => {
     let ticking = false;
