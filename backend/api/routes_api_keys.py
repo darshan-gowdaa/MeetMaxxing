@@ -196,16 +196,27 @@ async def _fetch_user_models_for_provider(provider_id: str, user_id: str) -> dic
     if not keys:
         raise HTTPException(404, f"No active API key found for provider '{pid}'")
 
-    # Pick default key if marked default, else first available
-    key_record = next(
-        (k for k in keys if k.get("is_default_for_provider")),
-        keys[0],
+    # Try default key first, then fall back to any other active credential for this provider
+    ordered_keys = sorted(
+        keys,
+        key=lambda k: bool(k.get("is_default_for_provider")),
+        reverse=True,
     )
-    try:
-        plaintext_key = _decrypt_key(key_record)
-    except Exception:
+    plaintext_key = None
+    for key_record in ordered_keys:
+        try:
+            plaintext_key = _decrypt_key(key_record)
+            break
+        except Exception as exc:
+            logger.warning(
+                "[BYOK] Key {} failed decrypt during model fetch: {}",
+                key_record.get("id"),
+                exc,
+            )
+    if plaintext_key is None:
         raise HTTPException(
-            400, "Stored API key cannot be decrypted; please remove and re-add it."
+            400,
+            "Saved key could not be verified under active encryption config. Save a fresh key.",
         )
 
     cache_key = f"{pid}:{hashlib.sha256(plaintext_key.encode()).hexdigest()[:16]}"
@@ -320,10 +331,18 @@ async def check_status(key_id: str, user: dict = Depends(get_current_user)):
 
     try:
         pt = _decrypt_key(res.data[0])
-    except Exception:
-        raise HTTPException(
-            400, "Stored API key cannot be decrypted; please remove and re-add it."
-        )
+    except Exception as exc:
+        logger.warning("[BYOK] Check-status decrypt mismatch for {}: {}", key_id, exc)
+        err_msg = "Saved credential is no longer valid under the active encryption key."
+        supabase.table("user_api_keys").update(
+            {
+                "status": "invalid",
+                "last_checked_at": datetime.now(UTC).isoformat(),
+                "last_error_message_safe": err_msg,
+            }
+        ).eq("id", key_id).execute()
+        invalidate_user_byok_cache(user["user_id"])
+        return {"status": "invalid", "error": err_msg, "latency_ms": 0}
     provider = REGISTRY.get(res.data[0]["provider_id"])
     t0 = time.perf_counter()
     if provider and hasattr(provider, "validate"):

@@ -38,7 +38,7 @@ const SnackbarContext = createContext<SnackbarContextType>({
   showMessage: () => {},
 });
 
-/** Show an M3 snackbar confirmation. Errors stay inline in forms. */
+/** Show an M3 snackbar notification. */
 export function useSnackbar() {
   return useContext(SnackbarContext);
 }
@@ -141,7 +141,7 @@ function SnackbarHost({
       key={snackbar.id}
       role="status"
       aria-live="polite"
-      className="fixed bottom-[calc(5.5rem+env(safe-area-inset-bottom,0px))] md:bottom-6 left-1/2 -translate-x-1/2 z-[80] w-full max-w-md px-4 pointer-events-none"
+      className="fixed bottom-[calc(5.5rem+env(safe-area-inset-bottom,0px))] md:bottom-6 left-1/2 -translate-x-1/2 z-[10000] w-full max-w-md px-4 pointer-events-none"
     >
       {/* Enter: .animate-slide-up (flattened under reduced-motion). Exit: fade via m3e token. */}
       <div

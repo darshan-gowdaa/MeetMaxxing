@@ -4,7 +4,6 @@ import { useState, useEffect } from "react";
 import {
   RiVideoChatLine,
   RiTimeLine,
-  RiCloseLine,
   RiSearchLine,
   RiCalendarLine,
   RiSortDesc,
@@ -48,7 +47,6 @@ export default function Dashboard() {
   const {
     meetings,
     loading,
-    error,
     search,
     setSearch,
     sortBy,
@@ -60,7 +58,6 @@ export default function Dashboard() {
     setEditTarget,
     editBusy,
     filtered,
-    load,
     handleMultiDelete,
     handleDelete,
     handleEdit,
@@ -81,20 +78,6 @@ export default function Dashboard() {
 
         <section className="flex flex-col gap-5 mt-2">
           <div className="min-h-[280px]">
-            {error ? (
-              <div className="h-72 flex flex-col items-center justify-center gap-4 rounded-[32px] border border-risk/30 bg-risk-container/20 text-center p-6">
-                <div className="w-14 h-14 rounded-full bg-risk-container flex items-center justify-center">
-                  <RiCloseLine className="w-7 h-7 text-risk" />
-                </div>
-                <p className="text-risk font-semibold text-sm">{error}</p>
-                <button
-                  onClick={load}
-                  className="h-10 px-6 bg-surface2 hover:bg-surface3 border border-border rounded-full text-sm font-semibold spring-colors active:opacity-80"
-                >
-                  Retry
-                </button>
-              </div>
-            ) : (
               <div className="flex flex-col gap-8">
                 <SelectableGrid<Meeting>
                   storeKey="dashboard"
@@ -190,7 +173,6 @@ export default function Dashboard() {
                   )}
                 />
               </div>
-            )}
           </div>
         </section>
       </div>

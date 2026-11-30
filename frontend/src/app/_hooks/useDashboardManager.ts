@@ -36,7 +36,6 @@ export function useDashboardManager() {
   const [loading, setLoading] = useState<boolean>(true);
   const meetingsCountRef = useRef(0);
   meetingsCountRef.current = meetings.length;
-  const [error, setError] = useState("");
   const [search, setSearch] = useState("");
   const [sortBy, setSortBy] = useState<"date" | "name" | "duration">("date");
 
@@ -67,15 +66,15 @@ export function useDashboardManager() {
           : [];
         setMeetings(list);
         setCachedMeetings(list);
-        setError("");
       })
       .catch((err) => {
-        if (meetingsCountRef.current === 0) {
-          setError(err.message || "Failed to load meetings");
-        }
+        showMessage(err.message || "Failed to load meetings", {
+          variant: "error",
+          action: { label: "Retry", onClick: () => load(token) },
+        });
       })
       .finally(() => setLoading(false));
-  }, []);
+  }, [showMessage]);
 
   useEffect(() => {
     if (authLoading) return;
@@ -142,7 +141,7 @@ export function useDashboardManager() {
       });
       showMessage(`Deleted "${deleteTarget.title || "meeting"}"`, { variant: "success" });
     } catch (e: unknown) {
-      setError((e as Error).message || "Failed to delete meeting");
+      showMessage((e as Error).message || "Failed to delete meeting", { variant: "error" });
     } finally {
       setDeleteBusy(false);
       setDeleteTarget(null);
@@ -161,7 +160,7 @@ export function useDashboardManager() {
       });
       showMessage("Meeting renamed", { variant: "success" });
     } catch (e: unknown) {
-      setError((e as Error).message || "Failed to update meeting");
+      showMessage((e as Error).message || "Failed to update meeting", { variant: "error" });
     } finally {
       setEditBusy(false);
       setEditTarget(null);
@@ -184,7 +183,6 @@ export function useDashboardManager() {
   return {
     meetings,
     loading,
-    error,
     search,
     setSearch,
     sortBy,

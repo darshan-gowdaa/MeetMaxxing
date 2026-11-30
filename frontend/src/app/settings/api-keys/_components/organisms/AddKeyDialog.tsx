@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect } from "react";
 import { createPortal } from "react-dom";
 import { motion } from "framer-motion";
 import {
@@ -10,7 +10,6 @@ import {
   RiEyeOffLine,
   RiCloseLine,
   RiCheckLine,
-  RiCloseCircleLine,
   RiPulseLine,
 } from "@remixicon/react";
 import { Provider, PreflightTestResponse, PROVIDER_CONSOLE_URLS } from "../../types";
@@ -66,26 +65,6 @@ export function AddKeyDialog({
   const panelRef = useDialogA11y<HTMLDivElement>({ onClose: onCancel, enabled: mounted });
   const titleId = "add-key-dialog-title";
 
-  // Client-side regex pattern validation on keystroke
-  const patternValidation = useMemo(() => {
-    if (!keyValue.trim()) return null;
-    if (!provider.pattern || provider.pattern === ".*") {
-      return { isValid: true, message: "Valid format" };
-    }
-    try {
-      const reg = new RegExp(provider.pattern);
-      const isValid = reg.test(keyValue.trim());
-      return {
-        isValid,
-        message: isValid
-          ? "Matches expected key pattern"
-          : `Format should match pattern ${provider.pattern}`,
-      };
-    } catch {
-      return { isValid: true, message: "Valid format" };
-    }
-  }, [keyValue, provider.pattern]);
-
   // Preflight connection test
   const handleTestConnection = async () => {
     if (!keyValue.trim() || !token) return;
@@ -109,32 +88,39 @@ export function AddKeyDialog({
 
       if (res.ok) {
         const isSuccess = data.valid !== undefined ? Boolean(data.valid) : data.status === "valid";
+        const errMsg = data.error_message || data.error || "Invalid API key or unable to reach provider.";
         setTestResult({
           valid: isSuccess,
           latency_ms: data.latency_ms,
           error_type: data.error_type,
-          error_message: data.error_message || data.error,
+          error_message: errMsg,
           models: data.models,
           available_models: data.available_models,
         });
+        if (!isSuccess) {
+          showMessage(errMsg, { variant: "error" });
+        }
       } else {
+        const errMsg =
+          data.detail ||
+          data.error_message ||
+          data.error ||
+          `HTTP ${res.status}: Validation rejected by server`;
         setTestResult({
           valid: false,
           error_type: data.error_type || "ValidationError",
-          error_message:
-            data.detail ||
-            data.error_message ||
-            data.error ||
-            `HTTP ${res.status}: Validation rejected by server`,
+          error_message: errMsg,
         });
+        showMessage(errMsg, { variant: "error" });
       }
     } catch (err: unknown) {
+      const errMsg = err instanceof Error ? err.message : "Network error verifying connection";
       setTestResult({
         valid: false,
         error_type: "NetworkError",
-        error_message:
-          err instanceof Error ? err.message : "Network error verifying connection",
+        error_message: errMsg,
       });
+      showMessage(errMsg, { variant: "error" });
     } finally {
       setTesting(false);
     }
@@ -206,6 +192,10 @@ export function AddKeyDialog({
           onSubmit={async (e) => {
             e.preventDefault();
             if (!token) return;
+            if (!testResult?.valid) {
+              showMessage("Run Test Connection and verify the key before saving.", { variant: "error" });
+              return;
+            }
             setSaving(true);
 
             try {
@@ -274,14 +264,8 @@ export function AddKeyDialog({
                   setKeyValue(e.target.value);
                   setTestResult(null);
                 }}
-                placeholder={provider.pattern}
-                className={`w-full bg-surface2 dark:bg-surface-container-low border rounded-xl px-4 py-2.5 pr-12 text-[16px] sm:text-sm text-text focus:outline-none transition-colors ${
-                  patternValidation === null
-                    ? "border-border focus:border-primary"
-                    : patternValidation.isValid
-                    ? "border-success/60 focus:border-success ring-1 ring-success/20"
-                    : "border-risk/60 focus:border-risk ring-1 ring-risk/20"
-                }`}
+                placeholder="Paste your API key"
+                className="w-full bg-surface2 dark:bg-surface-container-low border border-border focus:border-primary rounded-xl px-4 py-2.5 pr-12 text-[16px] sm:text-sm text-text focus:outline-none transition-colors"
               />
               <button
                 type="button"
@@ -296,22 +280,6 @@ export function AddKeyDialog({
                 )}
               </button>
             </div>
-
-            {/* Pattern feedback */}
-            {patternValidation && (
-              <div
-                className={`flex items-center gap-1.5 mt-1.5 text-[11px] font-medium ${
-                  patternValidation.isValid ? "text-success" : "text-risk"
-                }`}
-              >
-                {patternValidation.isValid ? (
-                  <RiCheckLine className="w-3.5 h-3.5 shrink-0" />
-                ) : (
-                  <RiCloseCircleLine className="w-3.5 h-3.5 shrink-0" />
-                )}
-                <span>{patternValidation.message}</span>
-              </div>
-            )}
           </div>
 
           <div>
@@ -395,18 +363,6 @@ export function AddKeyDialog({
                 )}
               </div>
             )}
-
-            {testResult && !testResult.valid && (
-              <div className="flex items-start gap-2 p-2.5 rounded-xl bg-risk/10 border border-risk/30 text-risk text-xs">
-                <RiCloseCircleLine className="w-4 h-4 shrink-0 mt-0.5 text-risk" />
-                <div className="flex-1">
-                  <p className="font-semibold">{testResult.error_type || "Connection Error"}</p>
-                  <p className="text-[11px] opacity-90 leading-tight">
-                    {testResult.error_message || "Invalid API key or unable to reach provider."}
-                  </p>
-                </div>
-              </div>
-            )}
           </div>
 
           <div className="flex items-center justify-between gap-3 pt-3">
@@ -431,7 +387,7 @@ export function AddKeyDialog({
               </button>
               <button
                 type="submit"
-                disabled={saving || (patternValidation !== null && !patternValidation.isValid)}
+                disabled={saving || testing || !testResult?.valid}
                 className="px-6 h-12 sm:h-11 rounded-full bg-primary text-on-primary text-[14px] font-medium hover:bg-primary/90 transition-all min-w-[100px] flex items-center justify-center gap-2 disabled:opacity-60 disabled:cursor-not-allowed shadow-sm active:scale-[0.98] touch-manipulation"
               >
                 {saving ? <Md3LoadingIndicator size="sm" className="text-on-primary" /> : "Save Key"}

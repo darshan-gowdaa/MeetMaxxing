@@ -100,11 +100,8 @@ def validate_production_secrets() -> None:
     if settings.ENVIRONMENT not in ("production", "prod"):
         return
 
-    insecure_kek = settings.KEK_SECRET in (
-        "0000000000000000000000000000000000000000000000000000000000000000",
-        "",
-    )
-    if insecure_kek:
+    explicit_kek = (settings.KEK_SECRET or "").strip()
+    if explicit_kek and set(explicit_kek) == {"0"}:
         raise RuntimeError(
             "FATAL: KEK_SECRET is the zero-key default. "
             "Generate a random 64-char hex string and set it in your environment."

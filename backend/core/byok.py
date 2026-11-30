@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import os
 import time
 from typing import Any
@@ -17,12 +18,30 @@ _BYOK_CACHE: TTLCache[str, tuple[float, dict[str, Any] | None]] = TTLCache(
 _CACHE_TTL_SECONDS = 30.0
 
 
+def _derive_fallback_kek() -> bytes:
+    """Derive a stable 256-bit KEK from persistent server secrets when KEK_SECRET is omitted."""
+    seed = (
+        settings.SUPABASE_SERVICE_ROLE_KEY
+        or settings.SUPABASE_JWT_SECRET
+        or settings.APP_SECRET_KEY
+    )
+    if seed and seed != "change-me-in-production":
+        return hashlib.sha256(f"meetmaxxing:kek:v1:{seed}".encode()).digest()
+    return b"0" * 32
+
+
 def get_kek() -> bytes:
-    # return KEK from settings or fallback default
-    try:
-        return bytes.fromhex(settings.KEK_SECRET)
-    except Exception:
-        return b"0" * 32
+    """Return 256-bit KEK from settings or deterministic persistent fallback."""
+    raw = (settings.KEK_SECRET or "").strip().strip('"').strip("'")
+    if raw and set(raw) != {"0"}:
+        try:
+            parsed = bytes.fromhex(raw)
+            if len(parsed) in (16, 24, 32):
+                return parsed
+        except ValueError:
+            pass
+        return hashlib.sha256(raw.encode()).digest()
+    return _derive_fallback_kek()
 
 
 def encrypt_key(plaintext_key: str) -> dict:

@@ -3,7 +3,6 @@
 import {
   RiFolderOpenFill,
   RiFileLine,
-  RiErrorWarningFill,
   RiSearchLine,
   RiCalendarLine,
   RiSortDesc,
@@ -25,7 +24,6 @@ export default function ContextManagerPage() {
     files,
     filtered,
     loading,
-    error,
     search,
     setSearch,
     sortBy,
@@ -36,13 +34,11 @@ export default function ContextManagerPage() {
     editTarget,
     setEditTarget,
     editBusy,
-    editError,
     showUpload,
     setShowUpload,
     uploadBusy,
     viewTarget,
     setViewTarget,
-    load,
     handleMultiDelete,
     handleDelete,
     handleEdit,
@@ -64,20 +60,6 @@ export default function ContextManagerPage() {
         {/* List Section */}
         <section className="flex flex-col gap-5 mt-2">
           <div className="min-h-[280px]">
-            {error ? (
-              <div className="h-72 flex flex-col items-center justify-center gap-4 rounded-[32px] border border-risk/30 bg-risk-container/20 text-center p-6">
-                <div className="w-14 h-14 rounded-full bg-risk-container flex items-center justify-center">
-                  <RiErrorWarningFill className="w-7 h-7 text-risk" />
-                </div>
-                <p className="text-risk font-semibold text-sm">{error}</p>
-                <button
-                  onClick={load}
-                  className="h-10 px-6 bg-surface2 hover:bg-surface3 border border-border rounded-full text-sm font-semibold spring-colors active:opacity-80"
-                >
-                  Retry
-                </button>
-              </div>
-            ) : (
               <div className="flex flex-col gap-8">
                 <SelectableGrid<ContextFile>
                   storeKey="context"
@@ -172,7 +154,6 @@ export default function ContextManagerPage() {
                   )}
                 />
               </div>
-            )}
           </div>
         </section>
       </div>
@@ -203,7 +184,6 @@ export default function ContextManagerPage() {
           onSave={handleEdit}
           onCancel={() => { setEditTarget(null); }}
           busy={editBusy}
-          error={editError}
         />
       )}
 

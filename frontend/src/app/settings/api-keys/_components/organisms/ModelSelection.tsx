@@ -8,7 +8,6 @@ import {
   RiAddLine,
   RiCpuLine,
   RiRefreshLine,
-  RiErrorWarningLine,
 } from "@remixicon/react";
 import { ApiKey } from "../../types";
 import { BACKEND_URL } from "@/lib/api";
@@ -75,7 +74,6 @@ export function ModelSelection({
 
   // Live models fetched strictly from each provider's API endpoint
   const [dynamicModels, setDynamicModels] = useState<Record<string, LiveModel[]>>({});
-  const [modelErrors, setModelErrors] = useState<Record<string, string>>({});
   const [loadingModels, setLoadingModels] = useState(false);
 
   // Pick initial connected provider when keys load and nothing is chosen yet
@@ -132,11 +130,6 @@ export function ModelSelection({
       if (!hasKey) return;
 
       setLoadingModels(true);
-      setModelErrors((prev) => {
-        const next = { ...prev };
-        delete next[providerId];
-        return next;
-      });
       try {
         const res = await fetch(`${API_URL}/api-keys/${providerId}/models`, {
           headers: { Authorization: `Bearer ${token}` },
@@ -182,7 +175,13 @@ export function ModelSelection({
           err instanceof Error
             ? err.message
             : "Could not reach provider models endpoint";
-        setModelErrors((prev) => ({ ...prev, [providerId]: msg }));
+        showMessage(msg, {
+          variant: "error",
+          action: {
+            label: "Retry",
+            onClick: () => fetchProviderModels(providerId),
+          },
+        });
         setDynamicModels((prev) => {
           const next = { ...prev };
           delete next[providerId];
@@ -192,7 +191,7 @@ export function ModelSelection({
         setLoadingModels(false);
       }
     },
-    [token, keys, API_URL]
+    [token, keys, API_URL, showMessage]
   );
 
   // Trigger live model fetch whenever selectedProvider or keys change
@@ -253,8 +252,6 @@ export function ModelSelection({
     () => dynamicModels[selectedProvider] || [],
     [dynamicModels, selectedProvider]
   );
-
-  const currentFetchError = modelErrors[selectedProvider];
 
   const activeModel = useMemo(
     () => availableModelsForProvider.find((m) => m.id === modelId) || null,
@@ -501,22 +498,6 @@ export function ModelSelection({
                       Fetching available models from{" "}
                       {PROVIDER_NAMES[selectedProvider] || selectedProvider} endpoint...
                     </span>
-                  </div>
-                )}
-
-                {!loadingModels && currentFetchError && (
-                  <div className="flex items-center justify-between gap-3 p-3 rounded-2xl bg-risk/10 border border-risk/30 text-xs text-risk">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <RiErrorWarningLine className="w-4 h-4 shrink-0" />
-                      <span className="truncate">{currentFetchError}</span>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => fetchProviderModels(selectedProvider)}
-                      className="inline-flex items-center gap-1 font-bold underline shrink-0"
-                    >
-                      Retry
-                    </button>
                   </div>
                 )}
 

@@ -631,3 +631,80 @@ async def test_resolve_user_byok_respects_provider_credential_id(monkeypatch):
     assert cfg["provider"] == "openai"
     # Must select k1 as explicitly specified by provider_credential_id
     assert cfg["api_key"] == "sk-key-regular"
+
+
+def test_get_kek_deterministic_and_passphrase_support(monkeypatch):
+    from backend.core.byok import encrypt_key, decrypt_key, get_kek
+    from backend.core.config import settings
+
+    # Empty KEK_SECRET derives stably from server secret
+    monkeypatch.setattr(settings, "KEK_SECRET", "")
+    monkeypatch.setattr(settings, "APP_SECRET_KEY", "persistent-app-secret-xyz")
+    k1 = get_kek()
+    k2 = get_kek()
+    assert len(k1) == 32
+    assert k1 == k2
+
+    # Non-hex passphrase is hashed rather than silently falling back to all-zeros
+    monkeypatch.setattr(settings, "KEK_SECRET", "my-custom-passphrase")
+    k_phrase = get_kek()
+    assert len(k_phrase) == 32
+    assert k_phrase != b"0" * 32
+    rec = encrypt_key("AQ.Ab8RN6-sample-google-key")
+    assert decrypt_key(rec) == "AQ.Ab8RN6-sample-google-key"
+
+
+def test_check_status_handles_undecryptable_key_without_400(monkeypatch):
+    from fastapi.testclient import TestClient
+    from backend.main import app
+    from backend.core.auth import get_current_user
+
+    stored_updates = []
+
+    class MockQuery:
+        def __init__(self, data=None):
+            self.data = data or []
+
+        def select(self, *a, **kw):
+            return self
+
+        def update(self, payload):
+            stored_updates.append(payload)
+            return self
+
+        def eq(self, *a, **kw):
+            return self
+
+        def execute(self):
+            return self
+
+    class MockSupabase:
+        def table(self, name: str):
+            return MockQuery(
+                [
+                    {
+                        "id": "stale-key-1",
+                        "user_id": TEST_USER["user_id"],
+                        "provider_id": "google",
+                        "wrapped_dek": "00" * 44,
+                        "iv": "00" * 12,
+                        "key_ciphertext": "00" * 16,
+                        "auth_tag": "00" * 16,
+                    }
+                ]
+            )
+
+    app.dependency_overrides[get_current_user] = lambda: TEST_USER
+    monkeypatch.setattr(
+        "backend.api.routes_api_keys.get_supabase_admin", lambda: MockSupabase()
+    )
+    try:
+        client = TestClient(app)
+        res = client.post("/api-keys/stale-key-1/check-status")
+        assert res.status_code == 200
+        body = res.json()
+        assert body["status"] == "invalid"
+        assert "cannot be decrypted" not in body["error"].lower()
+        assert stored_updates and stored_updates[0]["status"] == "invalid"
+    finally:
+        app.dependency_overrides.pop(get_current_user, None)

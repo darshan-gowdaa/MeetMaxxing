@@ -210,13 +210,6 @@ export function ApiKeyBadge({
               )}
             </div>
 
-            {key.last_error_message_safe && key.status !== "valid" && (
-              <div className="p-2 rounded-xl bg-risk/10 border border-risk/30 text-risk text-[11px] leading-tight">
-                <span className="font-semibold block mb-0.5">Last error:</span>
-                <span>{key.last_error_message_safe}</span>
-              </div>
-            )}
-
             <div className="flex items-center gap-1.5 text-text-muted text-[11px] pt-0.5">
               <RiTimeLine className="w-3.5 h-3.5 shrink-0 opacity-70" />
               <span>Checked: {formatCheckedDate(key.last_checked_at)}</span>

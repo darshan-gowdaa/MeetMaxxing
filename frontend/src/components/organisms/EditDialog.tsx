@@ -5,6 +5,7 @@ import { createPortal } from "react-dom";
 import { RiEditLine, RiCheckLine, RiSparklingLine } from "@remixicon/react";
 import { Md3LoadingIndicator } from "@/components/atoms/Md3Loading";
 import { useDialogA11y } from "@/hooks/useDialogA11y";
+import { useSnackbar } from "@/components/providers/SnackbarProvider";
 
 export interface EditDialogProps {
   initialTitle: string;
@@ -12,7 +13,6 @@ export interface EditDialogProps {
   onSave: (title: string) => void;
   onCancel: () => void;
   busy: boolean;
-  error?: string;
   onSuggestAiTitle?: () => Promise<{ suggested_title: string; alternatives?: string[] } | string>;
 }
 
@@ -22,13 +22,13 @@ export default function EditDialog({
   onSave,
   onCancel,
   busy,
-  error,
   onSuggestAiTitle,
 }: EditDialogProps) {
   const [title, setTitle] = useState(initialTitle || "");
   const [suggesting, setSuggesting] = useState(false);
   const [suggestions, setSuggestions] = useState<string[]>([]);
   const inputRef = useRef<HTMLInputElement>(null);
+  const { showMessage } = useSnackbar();
 
   const [mounted, setMounted] = useState(false);
 
@@ -55,7 +55,6 @@ export default function EditDialog({
     autoFocus: false,
   });
   const titleId = "edit-dialog-title";
-  const errorId = "edit-dialog-error";
 
   const handleSuggest = async () => {
     if (!onSuggestAiTitle || suggesting || busy) return;
@@ -81,6 +80,7 @@ export default function EditDialog({
       }
     } catch (e) {
       console.error("[EditDialog] AI suggestion error:", e);
+      showMessage("Failed to generate AI title suggestion", { variant: "error" });
     } finally {
       setSuggesting(false);
     }
@@ -141,20 +141,10 @@ export default function EditDialog({
             }
           }}
           aria-label={`${itemName} title`}
-          aria-invalid={!!error}
-          aria-describedby={error ? errorId : undefined}
-          className={`w-full h-12 bg-surface-container border rounded-2xl px-4 text-[16px] sm:text-sm text-text placeholder:text-text-muted focus:outline-none transition-colors mb-1 ${
-            error ? "border-risk focus:border-risk" : "border-outline-variant/20 focus:border-primary"
-          }`}
+          className="w-full h-12 bg-surface-container border border-outline-variant/20 focus:border-primary rounded-2xl px-4 text-[16px] sm:text-sm text-text placeholder:text-text-muted focus:outline-none transition-colors mb-1"
           placeholder={`${itemName} title…`}
           maxLength={120}
         />
-
-        {error && (
-          <p id={errorId} className="text-[11.5px] text-risk font-medium px-1 mb-2">
-            {error}
-          </p>
-        )}
 
         {/* Alternative AI Suggestions Pills */}
         {suggestions.length > 0 && (
@@ -183,7 +173,7 @@ export default function EditDialog({
           </div>
         )}
 
-        {!error && suggestions.length === 0 && <div className="mb-4" />}
+        {suggestions.length === 0 && <div className="mb-4" />}
 
         <div className="flex gap-3">
           <button

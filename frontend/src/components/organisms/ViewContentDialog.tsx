@@ -6,6 +6,7 @@ import { createPortal } from"react-dom";
 import { RiCloseLine, RiFileTextLine } from"@remixicon/react";
 import { Md3LoadingIndicator } from"@/components/atoms/Md3Loading";
 import { useDialogA11y } from"@/hooks/useDialogA11y";
+import { useSnackbar } from "@/components/providers/SnackbarProvider";
 
 export default function ViewContentDialog({
 	 filename,
@@ -19,7 +20,7 @@ export default function ViewContentDialog({
 	 const [mounted, setMounted] = useState(false);
 	 const [content, setContent] = useState("");
 	 const [loading, setLoading] = useState(true);
-	 const [error, setError] = useState("");
+	 const { showMessage } = useSnackbar();
 
 	 useEffect(() => {
 	 // eslint-disable-next-line
@@ -42,11 +43,13 @@ export default function ViewContentDialog({
  const data = await res.json();
  setContent(data.content ||"No content found.");
  } else {
- setError("Failed to load file content.");
+ showMessage("Failed to load file content.", { variant: "error" });
+ onClose();
  }
  } catch (e) {
  console.error(e);
- setError("Network error loading content.");
+ showMessage("Network error loading content.", { variant: "error" });
+ onClose();
  } finally {
  setLoading(false);
  }
@@ -55,7 +58,7 @@ export default function ViewContentDialog({
  fetchContent();
  
 	 return () => { document.body.style.overflow ="unset"; };
-	 }, [filename, meetingId]);
+	 }, [filename, meetingId, onClose, showMessage]);
 
 	 const panelRef = useDialogA11y<HTMLDivElement>({ onClose, enabled: mounted });
 	 const titleId ="view-content-dialog-title";
@@ -93,11 +96,6 @@ export default function ViewContentDialog({
  <div className="absolute inset-0 flex flex-col items-center justify-center">
  <Md3LoadingIndicator size="lg"/>
  <p className="text-sm font-medium text-text-muted mt-4">Loading extracted text...</p>
- </div>
- ) : error ? (
- <div className="absolute inset-0 flex flex-col items-center justify-center text-risk">
- <RiCloseLine className="w-8 h-8 mb-2"/>
- <p className="font-semibold text-sm">{error}</p>
  </div>
  ) : (
  <div className="text-[13px] text-text whitespace-pre-wrap leading-relaxed font-mono">

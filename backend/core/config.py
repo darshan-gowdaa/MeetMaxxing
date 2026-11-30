@@ -1,4 +1,3 @@
-import secrets
 from pathlib import Path
 
 from pydantic import AliasChoices, Field
@@ -68,8 +67,8 @@ class Settings(BaseSettings):
     # App
     APP_SECRET_KEY: str = "change-me-in-production"
     KEK_SECRET: str = Field(
-        default_factory=lambda: secrets.token_hex(32),
-        description="Key Encryption Key (64-char hex string). Set in environment for production persistence.",
+        default="",
+        description="Key Encryption Key (64-char hex string). Derives stably from server secrets if omitted.",
     )
     FRONTEND_URL: str = "https://meetmaxxing.vercel.app"
     BACKEND_URL: str = "https://meetmaxxing-api.onrender.com"

@@ -40,9 +40,14 @@ export default function ApiKeysPage() {
 			if (res.ok) {
 				const data = await res.json();
 				setKeys(data.api_keys || []);
+			} else {
+				const errData = await res.json().catch(() => ({}));
+				showMessage(errData.detail || "Failed to load saved API keys", { variant: "error" });
 			}
-		} catch {}
-	}, [token]);
+		} catch {
+			showMessage("Network error loading API keys", { variant: "error" });
+		}
+	}, [token, showMessage]);
 
 	const fetchProviders = useCallback(async () => {
 		try {
@@ -50,33 +55,72 @@ export default function ApiKeysPage() {
 			if (res.ok) {
 				const data = await res.json();
 				setProviders(data.providers || []);
+			} else {
+				showMessage("Failed to load API providers", { variant: "error" });
 			}
-		} catch {}
-	}, []);
+		} catch {
+			showMessage("Network error loading providers", { variant: "error" });
+		}
+	}, [showMessage]);
 
 	useEffect(() => {
 		if (authLoading) return;
 		Promise.all([fetchProviders(), fetchKeys(token)]).finally(() => setLoading(false));
 	}, [authLoading, token, fetchKeys, fetchProviders]);
 
- const handleCheckStatus = async (keyId: string) => {
- setKeys(prev => prev.map(k => k.id === keyId ? { ...k, status:"unchecked"} : k)); // simulate loading
- try {
- const res = await fetch(`${API_URL}/api-keys/${keyId}/check-status`, {
- method:"POST",
- headers: { Authorization: `Bearer ${token}` }
- });
- if (!res.ok) throw new Error("Status check failed");
- const data = await res.json();
- setKeys(prev => prev.map(k => k.id === keyId ? {
- ...k,
- status: data.status,
- latency_ms: data.latency_ms,
- last_error_message_safe: data.error || data.last_error_message_safe,
- last_checked_at: new Date().toISOString(),
- } : k));
- } catch {}
- };
+	const handleCheckStatus = async (keyId: string) => {
+		const prevKey = keys.find((k) => k.id === keyId);
+		setKeys((prev) => prev.map((k) => (k.id === keyId ? { ...k, status: "unchecked" } : k)));
+		try {
+			const res = await fetch(`${API_URL}/api-keys/${keyId}/check-status`, {
+				method: "POST",
+				headers: { Authorization: `Bearer ${token}` },
+			});
+			const data = await res.json().catch(() => ({}));
+			if (!res.ok) {
+				const errMsg = data.detail || data.error || "API key ping failed";
+				setKeys((prev) =>
+					prev.map((k) =>
+						k.id === keyId
+							? {
+									...k,
+									status: prevKey?.status && prevKey.status !== "unchecked" ? prevKey.status : "invalid",
+									last_error_message_safe: errMsg,
+								}
+							: k
+					)
+				);
+				showMessage(errMsg, { variant: "error" });
+				return;
+			}
+			setKeys((prev) =>
+				prev.map((k) =>
+					k.id === keyId
+						? {
+								...k,
+								status: data.status,
+								latency_ms: data.latency_ms,
+								last_error_message_safe: data.error || data.last_error_message_safe,
+								last_checked_at: new Date().toISOString(),
+							}
+						: k
+				)
+			);
+			if (data.status === "valid") {
+				showMessage(
+					`Connection valid${typeof data.latency_ms === "number" ? ` (${data.latency_ms} ms)` : ""}`,
+					{ variant: "success" }
+				);
+			} else {
+				showMessage(data.error || "API key check failed", { variant: "error" });
+			}
+		} catch {
+			if (prevKey) {
+				setKeys((prev) => prev.map((k) => (k.id === keyId ? prevKey : k)));
+			}
+			showMessage("Network error checking API key", { variant: "error" });
+		}
+	};
 
  const handleDelete = async (keyId: string) => {
  const keyToDelete = keys.find(k => k.id === keyId);

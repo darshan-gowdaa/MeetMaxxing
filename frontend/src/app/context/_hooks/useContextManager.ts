@@ -14,7 +14,6 @@ export function useContextManager() {
   const { session, loading: authLoading } = useAuth();
   const [files, setFiles] = useState<ContextFile[]>([]);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
   const [search, setSearch] = useState("");
   const [sortBy, setSortBy] = useState<"date" | "size" | "name">("date");
 
@@ -24,7 +23,6 @@ export function useContextManager() {
 
   const [editTarget, setEditTarget] = useState<ContextFile | null>(null);
   const [editBusy, setEditBusy] = useState(false);
-  const [editError, setEditError] = useState("");
 
   const [showUpload, setShowUpload] = useState(false);
   const [uploadBusy, setUploadBusy] = useState(false);
@@ -47,17 +45,22 @@ export function useContextManager() {
         const data = await res.json();
         const list = data.files || [];
         setFiles(list);
-        setError("");
       } else {
-        setError("Failed to load files.");
+        showMessage("Failed to load files.", {
+          variant: "error",
+          action: { label: "Retry", onClick: () => load(explicitToken) },
+        });
       }
     } catch (e) {
       console.error("API error:", e instanceof Error ? e.message : String(e));
-      setError("Network error loading files.");
+      showMessage("Network error loading files.", {
+        variant: "error",
+        action: { label: "Retry", onClick: () => load(explicitToken) },
+      });
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [showMessage]);
 
   useEffect(() => {
     if (authLoading) return;
@@ -154,7 +157,6 @@ export function useContextManager() {
   const handleEdit = async (newFilename: string) => {
     if (!editTarget) return;
     setEditBusy(true);
-    setEditError("");
 
     let finalName = newFilename;
     const oldExt = editTarget.filename.includes('.') ? editTarget.filename.split('.').pop() : null;
@@ -183,13 +185,10 @@ export function useContextManager() {
       } else {
         const errData = await res.json().catch(() => ({}));
         const msg = errData?.detail || `Rename failed (${res.status})`;
-        setEditError(msg);
         showMessage(msg, { variant: "error" });
       }
     } catch (e) {
-      const msg = "Network error during rename";
-      setEditError(msg);
-      showMessage(msg, { variant: "error" });
+      showMessage("Network error during rename", { variant: "error" });
       console.error(e);
     } finally {
       setEditBusy(false);
@@ -234,7 +233,6 @@ export function useContextManager() {
     files,
     filtered,
     loading,
-    error,
     search,
     setSearch,
     sortBy,
@@ -245,13 +243,11 @@ export function useContextManager() {
     editTarget,
     setEditTarget,
     editBusy,
-    editError,
     showUpload,
     setShowUpload,
     uploadBusy,
     viewTarget,
     setViewTarget,
-    load: () => load(session?.access_token),
     handleMultiDelete,
     handleDelete,
     handleEdit,

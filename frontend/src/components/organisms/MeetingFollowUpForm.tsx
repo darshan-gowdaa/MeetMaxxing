@@ -18,7 +18,6 @@ export default function MeetingFollowUpForm({ meeting, onScheduled }: MeetingFol
 
   const [dateTime, setDateTime] = useState("");
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState("");
   const { showMessage } = useSnackbar();
 
   useEffect(() => {
@@ -42,16 +41,15 @@ export default function MeetingFollowUpForm({ meeting, onScheduled }: MeetingFol
 
   const handleSchedule = async () => {
     if (!dateTime) {
-      setError("Please select a date and time.");
+      showMessage("Please select a date and time.", { variant: "error" });
       return;
     }
     const parsedDate = new Date(dateTime);
     if (isNaN(parsedDate.getTime())) {
-      setError("Invalid date and time. Please pick a valid time.");
+      showMessage("Invalid date and time. Please pick a valid time.", { variant: "error" });
       return;
     }
     setLoading(true);
-    setError("");
 
     try {
       // The backend expects `start_datetime_iso` and a list of plain email
@@ -80,7 +78,7 @@ export default function MeetingFollowUpForm({ meeting, onScheduled }: MeetingFol
       onScheduled();
       showMessage("Follow-up scheduled", { variant: "success" });
     } catch (err: unknown) {
-      setError((err as Error).message || "Failed to schedule follow-up.");
+      showMessage((err as Error).message || "Failed to schedule follow-up.", { variant: "error" });
     } finally {
       setLoading(false);
     }
@@ -118,10 +116,6 @@ export default function MeetingFollowUpForm({ meeting, onScheduled }: MeetingFol
           <span>{loading ? "Scheduling…" : "Schedule Event"}</span>
         </button>
       </div>
-
-      {error && (
-        <p className="text-xs text-risk ml-1 mt-1 font-medium" role="alert">{error}</p>
-      )}
     </div>
   );
 }
