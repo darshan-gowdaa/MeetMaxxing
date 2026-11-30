@@ -69,11 +69,15 @@ def invalidate_user_byok_cache(user_id: str) -> None:
 
 def _infer_provider_from_model(model_id: str) -> str:
     m = model_id.lower().strip()
+    if m.endswith(":free") or m.startswith("openrouter/"):
+        return "openrouter"
+    if m.startswith(("openai/gpt-oss", "qwen/")) or "allam" in m:
+        return "groq"
     if "claude" in m:
         return "anthropic"
-    if "gemini" in m:
+    if "gemini" in m or m.startswith("gemma-"):
         return "google"
-    if "gpt" in m or "o1" in m or "o3" in m:
+    if "gpt" in m or m.startswith(("o1", "o3", "o4")):
         return "openai"
     if "llama" in m:
         return "groq"
@@ -83,8 +87,6 @@ def _infer_provider_from_model(model_id: str) -> str:
         return "deepseek"
     if "mistral" in m:
         return "mistral"
-    if "openrouter" in m:
-        return "openrouter"
     return ""
 
 

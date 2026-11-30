@@ -1,6 +1,7 @@
 "use client";
 
-import { useState, useRef, useEffect } from "react";
+import { useState, useRef, useEffect, useCallback } from "react";
+import { createPortal } from "react-dom";
 import {
   RiRefreshLine,
   RiDeleteBinLine,
@@ -22,12 +23,29 @@ export function ApiKeyBadge({
   onDelete: (id: string) => void;
 }) {
   const [showPopover, setShowPopover] = useState(false);
+  const [popoverCoords, setPopoverCoords] = useState<{ top: number; left: number } | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
+  const popoverRef = useRef<HTMLDivElement>(null);
+
+  const updatePopoverPos = useCallback(() => {
+    if (!containerRef.current) return;
+    const rect = containerRef.current.getBoundingClientRect();
+    const maxLeft = Math.max(12, window.innerWidth - 300);
+    setPopoverCoords({
+      top: rect.bottom + 8,
+      left: Math.min(rect.left, maxLeft),
+    });
+  }, []);
 
   // Close popover on click outside or escape key
   useEffect(() => {
     const handleOutsideClick = (e: MouseEvent) => {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
+      const target = e.target as Node;
+      if (
+        containerRef.current &&
+        !containerRef.current.contains(target) &&
+        (!popoverRef.current || !popoverRef.current.contains(target))
+      ) {
         setShowPopover(false);
       }
     };
@@ -36,14 +54,19 @@ export function ApiKeyBadge({
     };
 
     if (showPopover) {
+      updatePopoverPos();
+      window.addEventListener("scroll", updatePopoverPos, true);
+      window.addEventListener("resize", updatePopoverPos);
       document.addEventListener("mousedown", handleOutsideClick);
       document.addEventListener("keydown", handleKeyDown);
     }
     return () => {
+      window.removeEventListener("scroll", updatePopoverPos, true);
+      window.removeEventListener("resize", updatePopoverPos);
       document.removeEventListener("mousedown", handleOutsideClick);
       document.removeEventListener("keydown", handleKeyDown);
     };
-  }, [showPopover]);
+  }, [showPopover, updatePopoverPos]);
 
   const getStatusColor = () => {
     switch (key.status) {
@@ -151,51 +174,62 @@ export function ApiKeyBadge({
         </div>
       </div>
 
-      {/* Interactive Tooltip / Popover with status details, last_error_message_safe, last_checked_at */}
-      {showPopover && (
-        <div
-          role="tooltip"
-          className="absolute top-full left-0 mt-2 z-50 w-72 p-3.5 rounded-2xl bg-surface-container-highest/95 backdrop-blur-md shadow-xl border border-border text-xs text-text space-y-2 pointer-events-auto"
-        >
-          <div className="flex items-center justify-between pb-1.5 border-b border-border/60">
-            <div className="flex items-center gap-1.5 font-bold uppercase tracking-wider text-[11px]">
-              {key.status === "valid" ? (
-                <RiCheckLine className="w-3.5 h-3.5 text-success" />
-              ) : key.status === "invalid" ? (
-                <RiCloseCircleLine className="w-3.5 h-3.5 text-risk" />
-              ) : (
-                <RiErrorWarningLine className="w-3.5 h-3.5 text-warning" />
+      {/* Interactive Tooltip / Popover rendered via portal so card overflow never clips it */}
+      {showPopover &&
+        popoverCoords &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            ref={popoverRef}
+            role="tooltip"
+            style={{
+              position: "fixed",
+              top: popoverCoords.top,
+              left: popoverCoords.left,
+              zIndex: 9999,
+            }}
+            className="w-72 p-3.5 rounded-2xl bg-surface-container-highest/95 backdrop-blur-md shadow-xl border border-border text-xs text-text space-y-2 pointer-events-auto"
+          >
+            <div className="flex items-center justify-between pb-1.5 border-b border-border/60">
+              <div className="flex items-center gap-1.5 font-bold uppercase tracking-wider text-[11px]">
+                {key.status === "valid" ? (
+                  <RiCheckLine className="w-3.5 h-3.5 text-success" />
+                ) : key.status === "invalid" ? (
+                  <RiCloseCircleLine className="w-3.5 h-3.5 text-risk" />
+                ) : (
+                  <RiErrorWarningLine className="w-3.5 h-3.5 text-warning" />
+                )}
+                <span className={key.status === "valid" ? "text-success" : key.status === "invalid" ? "text-risk" : "text-warning"}>
+                  Status: {key.status}
+                </span>
+              </div>
+              {key.latency_ms !== undefined && key.latency_ms !== null && (
+                <span className="font-mono text-[11px] font-bold bg-surface2 px-1.5 py-0.5 rounded text-text-muted">
+                  {key.latency_ms} ms
+                </span>
               )}
-              <span className={key.status === "valid" ? "text-success" : key.status === "invalid" ? "text-risk" : "text-warning"}>
-                Status: {key.status}
-              </span>
             </div>
-            {key.latency_ms !== undefined && key.latency_ms !== null && (
-              <span className="font-mono text-[11px] font-bold bg-surface2 px-1.5 py-0.5 rounded text-text-muted">
-                {key.latency_ms} ms
-              </span>
+
+            {key.last_error_message_safe && key.status !== "valid" && (
+              <div className="p-2 rounded-xl bg-risk/10 border border-risk/30 text-risk text-[11px] leading-tight">
+                <span className="font-semibold block mb-0.5">Last error:</span>
+                <span>{key.last_error_message_safe}</span>
+              </div>
             )}
-          </div>
 
-          {key.last_error_message_safe && key.status !== "valid" && (
-            <div className="p-2 rounded-xl bg-risk/10 border border-risk/30 text-risk text-[11px] leading-tight">
-              <span className="font-semibold block mb-0.5">Last error:</span>
-              <span>{key.last_error_message_safe}</span>
+            <div className="flex items-center gap-1.5 text-text-muted text-[11px] pt-0.5">
+              <RiTimeLine className="w-3.5 h-3.5 shrink-0 opacity-70" />
+              <span>Checked: {formatCheckedDate(key.last_checked_at)}</span>
             </div>
-          )}
 
-          <div className="flex items-center gap-1.5 text-text-muted text-[11px] pt-0.5">
-            <RiTimeLine className="w-3.5 h-3.5 shrink-0 opacity-70" />
-            <span>Checked: {formatCheckedDate(key.last_checked_at)}</span>
-          </div>
-
-          {key.label && (
-            <div className="text-[11px] text-text-muted">
-              Label: <span className="font-medium text-text">{key.label}</span>
-            </div>
-          )}
-        </div>
-      )}
+            {key.label && (
+              <div className="text-[11px] text-text-muted">
+                Label: <span className="font-medium text-text">{key.label}</span>
+              </div>
+            )}
+          </div>,
+          document.body
+        )}
     </div>
   );
 }

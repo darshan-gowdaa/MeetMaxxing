@@ -59,7 +59,7 @@ export default function FloatingPillToolbar<T extends string>({
     sortOptions.find((opt) => opt.value === sortBy)?.label || "Sort";
 
   return (
-    <div className="flex items-center bg-surface-container-high/65 dark:bg-surface-container-high/50 backdrop-blur-2xl backdrop-saturate-150 border border-white/20 dark:border-white/10 rounded-full shadow-[inset_0_1px_1px_rgba(255,255,255,0.25),0_8px_32px_-4px_rgba(0,0,0,0.08)] dark:shadow-[inset_0_1px_1px_rgba(255,255,255,0.08),0_8px_32px_-4px_rgba(0,0,0,0.36)] p-1.5 gap-1.5 w-full sm:w-auto transition-all focus-within:ring-2 focus-within:ring-primary/40 focus-within:border-primary/60">
+    <div className={`relative ${sortOpen ? "z-40" : "z-10"} flex items-center bg-surface-container-high/65 dark:bg-surface-container-high/50 backdrop-blur-2xl backdrop-saturate-150 border border-white/20 dark:border-white/10 rounded-full shadow-[inset_0_1px_1px_rgba(255,255,255,0.25),0_8px_32px_-4px_rgba(0,0,0,0.08)] dark:shadow-[inset_0_1px_1px_rgba(255,255,255,0.08),0_8px_32px_-4px_rgba(0,0,0,0.36)] p-1.5 gap-1.5 w-full sm:w-auto transition-all focus-within:ring-2 focus-within:ring-primary/40 focus-within:border-primary/60`}>
       {/* Integrated Search Input with M3 Expressive frosted inset */}
       <div className="relative flex-1 sm:flex-none flex items-center min-w-0 bg-surface-container-low/60 dark:bg-surface-container-lowest/40 hover:bg-surface-container-low/80 focus-within:bg-surface-container-lowest/90 dark:focus-within:bg-surface-container-lowest/80 rounded-full border border-outline-variant/20 dark:border-white/5 transition-all">
         <RiSearchLine

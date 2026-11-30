@@ -1,6 +1,7 @@
 "use client";
 
-import React, { useState, useRef, useEffect, useId } from "react";
+import React, { useState, useRef, useEffect, useId, useCallback } from "react";
+import { createPortal } from "react-dom";
 import { RiArrowDownSLine, RiCheckLine } from "@remixicon/react";
 
 export interface M3SelectOption<T extends string | number = string> {
@@ -26,7 +27,7 @@ export interface M3SelectProps<T extends string | number = string> {
  * Material 3 Expressive (M3E) Select Component
  * - Tonal container with 20px expressive radius
  * - Spring chevron rotation
- * - Surface container floating listbox with rounded-14px active items
+ * - Portal-rendered floating listbox immune to parent overflow/stacking contexts
  * - Accessible WAI-ARIA combobox / listbox pattern with keyboard navigation
  */
 export function M3Select<T extends string | number = string>({
@@ -41,24 +42,63 @@ export function M3Select<T extends string | number = string>({
   id,
 }: M3SelectProps<T>) {
   const [isOpen, setIsOpen] = useState(false);
+  const [coords, setCoords] = useState<{
+    top: number;
+    left: number;
+    width: number;
+    openUp: boolean;
+  } | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
   const listboxId = useId();
   const generatedId = useId();
   const selectId = id || generatedId;
 
   const selectedOption = options.find((opt) => opt.value === value);
 
-  // Close on outside click
+  const updatePosition = useCallback(() => {
+    if (!triggerRef.current) return;
+    const rect = triggerRef.current.getBoundingClientRect();
+    const spaceBelow = window.innerHeight - rect.bottom;
+    const spaceAbove = rect.top;
+    const openUp = spaceBelow < 220 && spaceAbove > spaceBelow;
+    setCoords({
+      top: openUp ? rect.top - 8 : rect.bottom + 8,
+      left: rect.left,
+      width: rect.width,
+      openUp,
+    });
+  }, []);
+
+  // Measure on open & track viewport scroll / resize while open
   useEffect(() => {
     if (!isOpen) return;
+    updatePosition();
     const handleOutsideClick = (e: MouseEvent) => {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
+      const target = e.target as Node;
+      if (
+        containerRef.current &&
+        !containerRef.current.contains(target) &&
+        (!menuRef.current || !menuRef.current.contains(target))
+      ) {
         setIsOpen(false);
       }
     };
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setIsOpen(false);
+    };
+    window.addEventListener("scroll", updatePosition, true);
+    window.addEventListener("resize", updatePosition);
     document.addEventListener("mousedown", handleOutsideClick);
-    return () => document.removeEventListener("mousedown", handleOutsideClick);
-  }, [isOpen]);
+    document.addEventListener("keydown", handleKey);
+    return () => {
+      window.removeEventListener("scroll", updatePosition, true);
+      window.removeEventListener("resize", updatePosition);
+      document.removeEventListener("mousedown", handleOutsideClick);
+      document.removeEventListener("keydown", handleKey);
+    };
+  }, [isOpen, updatePosition]);
 
   // Keyboard navigation
   const handleKeyDown = (e: React.KeyboardEvent) => {
@@ -91,6 +131,7 @@ export function M3Select<T extends string | number = string>({
 
       {/* Trigger Button */}
       <button
+        ref={triggerRef}
         id={selectId}
         type="button"
         role="combobox"
@@ -121,65 +162,84 @@ export function M3Select<T extends string | number = string>({
         />
       </button>
 
-      {/* Expressive Floating Menu Surface */}
-      {isOpen && (
-        <div
-          id={listboxId}
-          role="listbox"
-          tabIndex={-1}
-          className="absolute left-0 right-0 top-full mt-2 z-50 bg-surface-container-high/95 backdrop-blur-xl rounded-[20px] border border-outline-variant/30 shadow-2xl p-2 max-h-64 overflow-y-auto hide-scrollbar animate-in fade-in zoom-in-95 duration-150"
-        >
-          {options.map((opt) => {
-            const isSelected = opt.value === value;
-            const ItemIcon = opt.icon;
-            return (
-              <div
-                key={String(opt.value)}
-                role="option"
-                aria-selected={isSelected}
-                tabIndex={0}
-                onClick={() => handleSelectOption(opt.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" || e.key === " ") {
-                    e.preventDefault();
-                    handleSelectOption(opt.value);
-                  }
-                }}
-                className={`flex items-center justify-between gap-3 px-4 py-3 rounded-[14px] text-sm font-medium cursor-pointer transition-all duration-150 active:scale-[0.98] outline-none ${
-                  isSelected
-                    ? "bg-primary-container text-on-primary-container font-semibold shadow-xs"
-                    : "text-text hover:bg-surface-container-highest/80 focus:bg-surface-container-highest/80"
-                }`}
-              >
-                <div className="flex items-center gap-3 min-w-0 flex-1">
-                  {ItemIcon && (
-                    <ItemIcon
-                      className={`w-4 h-4 shrink-0 ${isSelected ? "text-on-primary-container" : "text-text-muted"}`}
-                      aria-hidden="true"
-                    />
-                  )}
-                  <div className="flex flex-col min-w-0">
-                    <span className="truncate">{opt.label}</span>
-                    {opt.description && (
-                      <span
-                        className={`text-xs opacity-75 truncate ${
-                          isSelected ? "text-on-primary-container" : "text-text-muted"
-                        }`}
-                      >
-                        {opt.description}
-                      </span>
+      {/* Expressive Portal Floating Menu Surface */}
+      {isOpen &&
+        coords &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            ref={menuRef}
+            id={listboxId}
+            role="listbox"
+            tabIndex={-1}
+            style={{
+              position: "fixed",
+              left: coords.left,
+              width: coords.width,
+              top: coords.openUp ? undefined : coords.top,
+              bottom: coords.openUp ? window.innerHeight - coords.top : undefined,
+              zIndex: 9999,
+            }}
+            className="bg-surface-container-high/95 backdrop-blur-xl rounded-[20px] border border-outline-variant/30 shadow-2xl p-2 max-h-64 overflow-y-auto hide-scrollbar animate-in fade-in zoom-in-95 duration-150"
+          >
+            {options.length === 0 ? (
+              <div className="px-4 py-3 text-xs text-text-muted text-center">
+                No models available
+              </div>
+            ) : (
+              options.map((opt) => {
+                const isSelected = opt.value === value;
+                const ItemIcon = opt.icon;
+                return (
+                  <div
+                    key={String(opt.value)}
+                    role="option"
+                    aria-selected={isSelected}
+                    tabIndex={0}
+                    onClick={() => handleSelectOption(opt.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        handleSelectOption(opt.value);
+                      }
+                    }}
+                    className={`flex items-center justify-between gap-3 px-4 py-3 rounded-[14px] text-sm font-medium cursor-pointer transition-all duration-150 active:scale-[0.98] outline-none ${
+                      isSelected
+                        ? "bg-primary-container text-on-primary-container font-semibold shadow-xs"
+                        : "text-text hover:bg-surface-container-highest/80 focus:bg-surface-container-highest/80"
+                    }`}
+                  >
+                    <div className="flex items-center gap-3 min-w-0 flex-1">
+                      {ItemIcon && (
+                        <ItemIcon
+                          className={`w-4 h-4 shrink-0 ${isSelected ? "text-on-primary-container" : "text-text-muted"}`}
+                          aria-hidden="true"
+                        />
+                      )}
+                      <div className="flex flex-col min-w-0">
+                        <span className="truncate">{opt.label}</span>
+                        {opt.description && (
+                          <span
+                            className={`text-xs opacity-75 truncate ${
+                              isSelected ? "text-on-primary-container" : "text-text-muted"
+                            }`}
+                          >
+                            {opt.description}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    {isSelected && (
+                      <RiCheckLine className="w-4 h-4 text-on-primary-container shrink-0" aria-hidden="true" />
                     )}
                   </div>
-                </div>
-
-                {isSelected && (
-                  <RiCheckLine className="w-4 h-4 text-on-primary-container shrink-0" aria-hidden="true" />
-                )}
-              </div>
-            );
-          })}
-        </div>
-      )}
+                );
+              })
+            )}
+          </div>,
+          document.body
+        )}
     </div>
   );
 }

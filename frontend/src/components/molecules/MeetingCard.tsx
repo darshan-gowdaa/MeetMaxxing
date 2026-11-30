@@ -94,7 +94,7 @@ export default function MeetingCard({
   // ── COMPACT MODE VIEW ────────────────────────────────────────────────────────
   if (compact) {
     return (
-      <div className="group relative rounded-2xl sm:rounded-[22px] border border-outline-variant/15 hover:border-primary/50 bg-surface-container-low hover:bg-surface-container transition-all flex items-center justify-between p-3.5 sm:px-5 gap-3 shadow-none hover:shadow-md">
+      <div className={`group relative ${menuOpen ? "z-40" : ""} rounded-2xl sm:rounded-[22px] border border-outline-variant/15 hover:border-primary/50 bg-surface-container-low hover:bg-surface-container transition-all flex items-center justify-between p-3.5 sm:px-5 gap-3 shadow-none hover:shadow-md`}>
         {/* Main link */}
         <Link
           href={`/meetings/${meeting.id}`}
@@ -211,7 +211,7 @@ export default function MeetingCard({
 
   // ── STANDARD EXPANDED VIEW ──────────────────────────────────────────────────
   return (
-    <div className={`group relative rounded-[32px] border spring flex flex-col h-auto min-h-[200px] md:h-[220px] overflow-visible ${variant} hover:-translate-y-1 hover:shadow-xl transition-all duration-300`}>
+    <div className={`group relative ${menuOpen ? "z-40" : ""} rounded-[32px] border spring flex flex-col h-auto min-h-[200px] md:h-[220px] overflow-visible ${variant} hover:-translate-y-1 hover:shadow-xl transition-all duration-300`}>
       {/* 3-Dots Menu (Top Right) */}
       <div className="absolute top-4 right-4 z-20" ref={menuRef}>
         <button

@@ -119,6 +119,7 @@ EXCLUDED_MODEL_PATTERNS = (
     "clip",
     "search",
     "similarity",
+    "orpheus",
 )
 
 
@@ -258,7 +259,9 @@ class HttpProviderAdapter(ProviderAdapter):
         async with httpx.AsyncClient(timeout=10.0) as client:
             r = await client.get(url, headers=headers)
             if r.status_code != 200:
-                return []
+                raise RuntimeError(
+                    f"{self.name or self.id} models endpoint returned HTTP {r.status_code}"
+                )
             data = r.json()
             raw_list = data.get("data", []) if isinstance(data, dict) else []
             models = []
@@ -326,37 +329,30 @@ class AnthropicAdapter(HttpProviderAdapter):
             )
 
     async def fetch_models(self, key: str) -> list[dict]:
-        try:
-            async with httpx.AsyncClient(timeout=10.0) as client:
-                r = await client.get(
-                    self.check_url,
-                    headers={"x-api-key": key, "anthropic-version": "2023-06-01"},
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            r = await client.get(
+                self.check_url,
+                headers={"x-api-key": key, "anthropic-version": "2023-06-01"},
+            )
+            if r.status_code != 200:
+                raise RuntimeError(
+                    f"Anthropic models endpoint returned HTTP {r.status_code}"
                 )
-                if r.status_code == 200:
-                    data = r.json()
-                    raw_list = data.get("data", [])
-                    models = []
-                    for item in raw_list:
-                        mid = item.get("id")
-                        if not mid or not is_chat_model(mid, item):
-                            continue
-                        disp = item.get("display_name") or item.get("name")
-                        models.append(
-                            {
-                                "id": mid,
-                                "name": format_model_name(mid, disp),
-                            }
-                        )
-                    if models:
-                        return models
-        except Exception:
-            pass
-        return [
-            {"id": "claude-3-7-sonnet-latest", "name": "Claude 3.7 Sonnet"},
-            {"id": "claude-3-5-sonnet-latest", "name": "Claude 3.5 Sonnet"},
-            {"id": "claude-3-5-haiku-latest", "name": "Claude 3.5 Haiku"},
-            {"id": "claude-3-opus-latest", "name": "Claude 3 Opus"},
-        ]
+            data = r.json()
+            raw_list = data.get("data", [])
+            models = []
+            for item in raw_list:
+                mid = item.get("id")
+                if not mid or not is_chat_model(mid, item):
+                    continue
+                disp = item.get("display_name") or item.get("name")
+                models.append(
+                    {
+                        "id": mid,
+                        "name": format_model_name(mid, disp),
+                    }
+                )
+            return models
 
 
 class GoogleAdapter(HttpProviderAdapter):
@@ -389,57 +385,32 @@ class GoogleAdapter(HttpProviderAdapter):
             )
 
     async def fetch_models(self, key: str) -> list[dict]:
-        try:
-            async with httpx.AsyncClient(timeout=10.0) as client:
-                r = await client.get(f"{self.check_url}?key={key}")
-                if r.status_code == 200:
-                    data = r.json()
-                    raw_list = data.get("models", [])
-                    models = []
-                    for item in raw_list:
-                        name = item.get("name", "")
-                        mid = (
-                            name.replace("models/", "")
-                            if name.startswith("models/")
-                            else name
-                        )
-                        if not mid or not is_chat_model(mid, item):
-                            continue
-                        cw = item.get("inputTokenLimit")
-                        disp = item.get("displayName")
-                        m_dict: dict[str, Any] = {
-                            "id": mid,
-                            "name": format_model_name(mid, disp),
-                        }
-                        if cw:
-                            m_dict["context_window"] = int(cw)
-                        models.append(m_dict)
-                    if models:
-                        return models
-        except Exception:
-            pass
-        return [
-            {
-                "id": "gemini-2.5-flash",
-                "name": "Gemini 2.5 Flash",
-                "context_window": 1048576,
-            },
-            {
-                "id": "gemini-2.5-pro",
-                "name": "Gemini 2.5 Pro",
-                "context_window": 2097152,
-            },
-            {
-                "id": "gemini-1.5-flash",
-                "name": "Gemini 1.5 Flash",
-                "context_window": 1048576,
-            },
-            {
-                "id": "gemini-1.5-pro",
-                "name": "Gemini 1.5 Pro",
-                "context_window": 2097152,
-            },
-        ]
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            r = await client.get(f"{self.check_url}?key={key}")
+            if r.status_code != 200:
+                raise RuntimeError(
+                    f"Google Gemini models endpoint returned HTTP {r.status_code}"
+                )
+            data = r.json()
+            raw_list = data.get("models", [])
+            models = []
+            for item in raw_list:
+                name = item.get("name", "")
+                mid = (
+                    name.replace("models/", "") if name.startswith("models/") else name
+                )
+                if not mid or not is_chat_model(mid, item):
+                    continue
+                cw = item.get("inputTokenLimit")
+                disp = item.get("displayName")
+                m_dict: dict[str, Any] = {
+                    "id": mid,
+                    "name": format_model_name(mid, disp),
+                }
+                if cw:
+                    m_dict["context_window"] = int(cw)
+                models.append(m_dict)
+            return models
 
 
 class OpenRouterAdapter(HttpProviderAdapter):
@@ -460,7 +431,9 @@ class OpenRouterAdapter(HttpProviderAdapter):
                 headers={"Authorization": f"Bearer {key}"},
             )
             if r.status_code != 200:
-                return []
+                raise RuntimeError(
+                    f"OpenRouter models endpoint returned HTTP {r.status_code}"
+                )
             data = r.json()
             raw_list = data.get("data", [])
             models = []
@@ -527,44 +500,29 @@ class PerplexityAdapter(ProviderAdapter):
             )
 
     async def fetch_models(self, key: str) -> list[dict]:
-        try:
-            async with httpx.AsyncClient(timeout=10.0) as client:
-                r = await client.get(
-                    "https://api.perplexity.ai/models",
-                    headers={"Authorization": f"Bearer {key}"},
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            r = await client.get(
+                "https://api.perplexity.ai/models",
+                headers={"Authorization": f"Bearer {key}"},
+            )
+            if r.status_code != 200:
+                raise RuntimeError(
+                    f"Perplexity models endpoint returned HTTP {r.status_code}"
                 )
-                if r.status_code == 200:
-                    data = r.json()
-                    raw_list = data.get("data", [])
-                    models = []
-                    for item in raw_list:
-                        mid = item.get("id")
-                        if not mid or not is_chat_model(mid, item):
-                            continue
-                        models.append(
-                            {
-                                "id": mid,
-                                "name": format_model_name(mid, item.get("name")),
-                            }
-                        )
-                    if models:
-                        return models
-        except Exception:
-            pass
-        return [
-            {"id": "sonar", "name": "Sonar (Online)", "context_window": 127072},
-            {"id": "sonar-pro", "name": "Sonar Pro (Online)", "context_window": 200000},
-            {
-                "id": "sonar-reasoning",
-                "name": "Sonar Reasoning",
-                "context_window": 127072,
-            },
-            {
-                "id": "sonar-reasoning-pro",
-                "name": "Sonar Reasoning Pro",
-                "context_window": 127072,
-            },
-        ]
+            data = r.json()
+            raw_list = data.get("data", [])
+            models = []
+            for item in raw_list:
+                mid = item.get("id")
+                if not mid or not is_chat_model(mid, item):
+                    continue
+                models.append(
+                    {
+                        "id": mid,
+                        "name": format_model_name(mid, item.get("name")),
+                    }
+                )
+            return models
 
 
 class MistralAdapter(HttpProviderAdapter):

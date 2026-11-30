@@ -4,13 +4,11 @@ import { useState, useEffect, useCallback, useMemo } from "react";
 import {
   RiSparklingFill,
   RiKey2Fill,
-  RiFlashlightLine,
   RiInformationLine,
   RiAddLine,
   RiCpuLine,
-  RiEyeLine,
-  RiBrainLine,
-  RiCoinLine,
+  RiRefreshLine,
+  RiErrorWarningLine,
 } from "@remixicon/react";
 import { ApiKey } from "../../types";
 import { BACKEND_URL } from "@/lib/api";
@@ -19,137 +17,11 @@ import { useSnackbar } from "@/components/providers/SnackbarProvider";
 import { M3Select } from "@/components/atoms/M3Select";
 import { Md3LoadingIndicator } from "@/components/atoms/Md3Loading";
 
-export interface ModelMeta {
+export interface LiveModel {
   id: string;
   name: string;
-  provider: string;
-  costPerMeeting: string;
-  capabilities: ("Fast" | "Deep Reasoning" | "Vision")[];
-  description?: string;
+  context_window?: number;
 }
-
-export const STANDARD_MODELS: Record<string, ModelMeta[]> = {
-  google: [
-    {
-      id: "gemini-2.5-flash",
-      name: "Gemini 2.5 Flash",
-      provider: "google",
-      costPerMeeting: "< $0.002 / mtg",
-      capabilities: ["Fast", "Vision"],
-      description: "Ultra-fast response with native multimodal vision",
-    },
-    {
-      id: "gemini-2.5-pro",
-      name: "Gemini 2.5 Pro",
-      provider: "google",
-      costPerMeeting: "~$0.015 / mtg",
-      capabilities: ["Deep Reasoning", "Vision"],
-      description: "State-of-the-art reasoning with expansive 2M token context",
-    },
-  ],
-  openai: [
-    {
-      id: "gpt-4o",
-      name: "GPT-4o",
-      provider: "openai",
-      costPerMeeting: "~$0.025 / mtg",
-      capabilities: ["Deep Reasoning", "Vision"],
-      description: "Omni model for complex reasoning and meeting synthesis",
-    },
-    {
-      id: "gpt-4o-mini",
-      name: "GPT-4o-mini",
-      provider: "openai",
-      costPerMeeting: "< $0.003 / mtg",
-      capabilities: ["Fast", "Vision"],
-      description: "Cost-efficient lightweight flagship intelligence",
-    },
-    {
-      id: "o1",
-      name: "OpenAI o1",
-      provider: "openai",
-      costPerMeeting: "~$0.06 / mtg",
-      capabilities: ["Deep Reasoning"],
-      description: "Deep deliberation for hard analytical meeting tasks",
-    },
-  ],
-  anthropic: [
-    {
-      id: "claude-3-7-sonnet",
-      name: "Claude 3.7 Sonnet",
-      provider: "anthropic",
-      costPerMeeting: "~$0.03 / mtg",
-      capabilities: ["Deep Reasoning", "Vision"],
-      description: "Hybrid reasoning and top-tier code & meeting intelligence",
-    },
-    {
-      id: "claude-3-5-haiku-latest",
-      name: "Claude 3.5 Haiku",
-      provider: "anthropic",
-      costPerMeeting: "< $0.003 / mtg",
-      capabilities: ["Fast"],
-      description: "Blazing fast inference for live conversation transcripts",
-    },
-  ],
-  deepseek: [
-    {
-      id: "deepseek-chat",
-      name: "DeepSeek V3",
-      provider: "deepseek",
-      costPerMeeting: "< $0.004 / mtg",
-      capabilities: ["Fast", "Deep Reasoning"],
-      description: "671B MoE architecture with exceptional price-performance",
-    },
-    {
-      id: "deepseek-reasoner",
-      name: "DeepSeek R1",
-      provider: "deepseek",
-      costPerMeeting: "~$0.008 / mtg",
-      capabilities: ["Deep Reasoning"],
-      description: "Specialized open-weights reasoning model",
-    },
-  ],
-  groq: [
-    {
-      id: "llama-3.3-70b-versatile",
-      name: "Llama 3.3 70B (Groq LPU)",
-      provider: "groq",
-      costPerMeeting: "< $0.002 / mtg",
-      capabilities: ["Fast"],
-      description: "Ultra-low latency real-time token streaming",
-    },
-  ],
-  mistral: [
-    {
-      id: "mistral-large-latest",
-      name: "Mistral Large 2",
-      provider: "mistral",
-      costPerMeeting: "~$0.02 / mtg",
-      capabilities: ["Deep Reasoning"],
-      description: "123B model with advanced multilingual synthesis",
-    },
-  ],
-  openrouter: [
-    {
-      id: "openrouter/auto",
-      name: "OpenRouter Auto",
-      provider: "openrouter",
-      costPerMeeting: "~$0.005 / mtg",
-      capabilities: ["Fast", "Vision"],
-      description: "Dynamic routing to the optimal available provider",
-    },
-  ],
-  perplexity: [
-    {
-      id: "sonar-pro",
-      name: "Sonar Pro",
-      provider: "perplexity",
-      costPerMeeting: "~$0.015 / mtg",
-      capabilities: ["Deep Reasoning"],
-      description: "Real-time web grounded search & citations",
-    },
-  ],
-};
 
 const PROVIDER_NAMES: Record<string, string> = {
   google: "Google Gemini",
@@ -162,100 +34,64 @@ const PROVIDER_NAMES: Record<string, string> = {
   perplexity: "Perplexity",
 };
 
-export function inferModelMeta(modelId: string, providerId: string): ModelMeta {
-  for (const list of Object.values(STANDARD_MODELS)) {
-    const found = list.find((m) => m.id === modelId);
-    if (found) return found;
+const ALL_SUPPORTED_PROVIDERS = [
+  "google",
+  "openai",
+  "anthropic",
+  "deepseek",
+  "groq",
+  "mistral",
+  "openrouter",
+  "perplexity",
+];
+
+function formatContextWindow(tokens?: number): string | undefined {
+  if (!tokens || !Number.isFinite(tokens) || tokens <= 0) return undefined;
+  if (tokens >= 1_000_000) {
+    const m = tokens / 1_000_000;
+    return `${Number.isInteger(m) ? m : m.toFixed(1)}M context`;
   }
-
-  const idLower = modelId.toLowerCase();
-  const isVision =
-    idLower.includes("vision") ||
-    idLower.includes("4o") ||
-    idLower.includes("gemini") ||
-    idLower.includes("claude");
-  const isReasoning =
-    idLower.includes("reason") ||
-    idLower.includes("pro") ||
-    idLower.includes("o1") ||
-    idLower.includes("r1") ||
-    idLower.includes("sonnet") ||
-    idLower.includes("large");
-  const isFast =
-    idLower.includes("flash") ||
-    idLower.includes("mini") ||
-    idLower.includes("haiku") ||
-    idLower.includes("groq") ||
-    idLower.includes("turbo") ||
-    !isReasoning;
-
-  const caps: ("Fast" | "Deep Reasoning" | "Vision")[] = [];
-  if (isFast) caps.push("Fast");
-  if (isReasoning) caps.push("Deep Reasoning");
-  if (isVision) caps.push("Vision");
-  if (caps.length === 0) caps.push("Fast");
-
-  let cost = "~$0.01 / mtg";
-  if (
-    idLower.includes("flash") ||
-    idLower.includes("mini") ||
-    idLower.includes("haiku") ||
-    idLower.includes("groq")
-  ) {
-    cost = "< $0.002 / mtg";
-  } else if (idLower.includes("sonnet") || idLower.includes("o1") || idLower.includes("opus")) {
-    cost = "~$0.03 / mtg";
-  } else if (idLower.includes("pro") || idLower.includes("4o") || idLower.includes("large")) {
-    cost = "~$0.015 / mtg";
+  if (tokens >= 1_000) {
+    return `${Math.round(tokens / 1_000)}k context`;
   }
-
-  return {
-    id: modelId,
-    name: modelId,
-    provider: providerId,
-    costPerMeeting: cost,
-    capabilities: caps,
-  };
+  return `${tokens} tokens`;
 }
 
 export function ModelSelection({
   keys,
   onAddKey,
-  discoveredModels,
 }: {
   keys: ApiKey[];
   onAddKey?: () => void;
-  discoveredModels?: Record<string, string[]>;
 }) {
   const { session } = useAuth();
   const token = session?.access_token;
   const { showMessage } = useSnackbar();
   const API_URL = BACKEND_URL;
 
-  // manual means byok, smart means meetmaxxing default cluster
   const [mode, setMode] = useState<"manual" | "smart">("manual");
   const [modelId, setModelId] = useState("");
-  const [selectedProvider, setSelectedProvider] = useState<string>("google");
+  const [selectedProvider, setSelectedProvider] = useState<string>("");
 
-  // Dynamic models fetched per provider
-  const [dynamicModels, setDynamicModels] = useState<Record<string, string[]>>({});
+  // Live models fetched strictly from each provider's API endpoint
+  const [dynamicModels, setDynamicModels] = useState<Record<string, LiveModel[]>>({});
+  const [modelErrors, setModelErrors] = useState<Record<string, string>>({});
   const [loadingModels, setLoadingModels] = useState(false);
 
-  // Determine initial provider from modelId or connected keys
+  // Pick initial connected provider when keys load and nothing is chosen yet
   useEffect(() => {
-    if (modelId) {
-      for (const [pId, list] of Object.entries(STANDARD_MODELS)) {
-        if (list.some((m) => m.id === modelId)) {
-          setSelectedProvider(pId);
-          return;
-        }
-      }
+    if (selectedProvider) return;
+    const active = keys.find((k) => k.status !== "invalid");
+    if (active) {
+      setSelectedProvider(active.provider_id);
     } else if (keys.length > 0) {
       setSelectedProvider(keys[0].provider_id);
+    } else {
+      setSelectedProvider("google");
     }
-  }, [modelId, keys]);
+  }, [keys, selectedProvider]);
 
-  // fetch saved user preferences when auth token is available
+  // Fetch saved user preferences when auth token is available
   useEffect(() => {
     if (!token) return;
     fetch(`${API_URL}/api-keys/model-preferences`, {
@@ -270,43 +106,88 @@ export function ModelSelection({
         if (data.model_id) {
           setModelId(data.model_id);
         }
+        const matchedKey = data.provider_credential_id
+          ? keys.find((k) => k.id === data.provider_credential_id)
+          : null;
+        if (matchedKey?.provider_id) {
+          setSelectedProvider(matchedKey.provider_id);
+        } else if (
+          data.resolved_provider &&
+          data.resolved_provider !== "default" &&
+          ALL_SUPPORTED_PROVIDERS.includes(data.resolved_provider)
+        ) {
+          setSelectedProvider(data.resolved_provider);
+        }
       })
       .catch(() => {});
-  }, [token, API_URL]);
+  }, [token, API_URL, keys]);
 
-  // Dynamic model fetching from GET /api-keys/{provider_id}/models
+  // Dynamic model fetching strictly from GET /api-keys/{provider_id}/models
   const fetchProviderModels = useCallback(
     async (providerId: string) => {
-      if (!token) return;
+      if (!token || !providerId) return;
       const hasKey = keys.some(
-        (k) => k.provider_id === providerId && (k.status === "valid" || k.status === "unchecked")
+        (k) => k.provider_id === providerId && k.status !== "invalid"
       );
       if (!hasKey) return;
 
       setLoadingModels(true);
+      setModelErrors((prev) => {
+        const next = { ...prev };
+        delete next[providerId];
+        return next;
+      });
       try {
         const res = await fetch(`${API_URL}/api-keys/${providerId}/models`, {
           headers: { Authorization: `Bearer ${token}` },
         });
-        if (res.ok) {
-          const data = await res.json();
-          const rawList = Array.isArray(data)
-            ? data
-            : data.models || data.available_models || data.data || [];
-          const stringList: string[] = rawList.map((item: unknown) =>
-            typeof item === "string"
-              ? item
-              : (item as { id?: string; name?: string })?.id ||
-                (item as { id?: string; name?: string })?.name ||
-                ""
-          ).filter(Boolean);
-
-          if (stringList.length > 0) {
-            setDynamicModels((prev) => ({ ...prev, [providerId]: stringList }));
-          }
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(
+            data.detail || `Failed to fetch live models (HTTP ${res.status})`
+          );
         }
-      } catch {
-        // Fallback to standard defaults
+        const rawList = Array.isArray(data)
+          ? data
+          : data.models || data.available_models || data.data || [];
+        const parsed: LiveModel[] = rawList
+          .map((item: unknown): LiveModel | null => {
+            if (typeof item === "string") {
+              return item ? { id: item, name: item } : null;
+            }
+            if (item && typeof item === "object") {
+              const obj = item as {
+                id?: string;
+                name?: string;
+                context_window?: number;
+              };
+              const id = (obj.id || obj.name || "").trim();
+              if (!id) return null;
+              return {
+                id,
+                name: (obj.name || id).trim(),
+                context_window:
+                  typeof obj.context_window === "number"
+                    ? obj.context_window
+                    : undefined,
+              };
+            }
+            return null;
+          })
+          .filter((m: LiveModel | null): m is LiveModel => Boolean(m));
+
+        setDynamicModels((prev) => ({ ...prev, [providerId]: parsed }));
+      } catch (err: unknown) {
+        const msg =
+          err instanceof Error
+            ? err.message
+            : "Could not reach provider models endpoint";
+        setModelErrors((prev) => ({ ...prev, [providerId]: msg }));
+        setDynamicModels((prev) => {
+          const next = { ...prev };
+          delete next[providerId];
+          return next;
+        });
       } finally {
         setLoadingModels(false);
       }
@@ -314,15 +195,32 @@ export function ModelSelection({
     [token, keys, API_URL]
   );
 
-  // Trigger dynamic model fetch whenever selectedProvider or keys change
+  // Trigger live model fetch whenever selectedProvider or keys change
   useEffect(() => {
     if (selectedProvider && token) {
       fetchProviderModels(selectedProvider);
     }
   }, [selectedProvider, token, fetchProviderModels]);
 
-  // save model selection preferences back to backend
-  const updatePrefs = async (updates: { mode?: "manual" | "smart"; model_id?: string }) => {
+  const activeKeyForSelectedProvider = useMemo(
+    () =>
+      keys.find(
+        (k) =>
+          k.provider_id === selectedProvider &&
+          k.is_default_for_provider &&
+          k.status !== "invalid"
+      ) ||
+      keys.find((k) => k.provider_id === selectedProvider && k.status !== "invalid") ||
+      null,
+    [keys, selectedProvider]
+  );
+
+  // Save model selection preferences back to backend
+  const updatePrefs = async (updates: {
+    mode?: "manual" | "smart";
+    model_id?: string;
+    provider_credential_id?: string | null;
+  }) => {
     if (updates.mode) setMode(updates.mode);
     if (updates.model_id !== undefined) setModelId(updates.model_id);
 
@@ -330,11 +228,17 @@ export function ModelSelection({
     try {
       const res = await fetch(`${API_URL}/api-keys/model-preferences`, {
         method: "PATCH",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
         body: JSON.stringify(updates),
       });
       if (res.ok) {
         showMessage("Preferences saved", { variant: "success" });
+      } else {
+        const err = await res.json().catch(() => ({}));
+        showMessage(err.detail || "Failed to save preferences", { variant: "error" });
       }
     } catch {
       showMessage("Failed to save preferences", { variant: "error" });
@@ -343,50 +247,26 @@ export function ModelSelection({
 
   const isSmart = mode === "smart";
   const hasKeys = keys.length > 0;
-  const hasKeyForSelectedProvider = keys.some(
-    (k) => k.provider_id === selectedProvider && (k.status === "valid" || k.status === "unchecked")
+  const hasKeyForSelectedProvider = Boolean(activeKeyForSelectedProvider);
+
+  const availableModelsForProvider = useMemo(
+    () => dynamicModels[selectedProvider] || [],
+    [dynamicModels, selectedProvider]
   );
 
-  // Compute available models list for currently selected provider
-  const availableModelsForProvider = useMemo(() => {
-    const standard = STANDARD_MODELS[selectedProvider] || [];
-    const dynamic = dynamicModels[selectedProvider];
-    const preflight = discoveredModels?.[selectedProvider];
+  const currentFetchError = modelErrors[selectedProvider];
 
-    if (dynamic && dynamic.length > 0) {
-      // Map dynamic model IDs to ModelMeta
-      const mapped = dynamic.map((id) => inferModelMeta(id, selectedProvider));
-      // Ensure standard flagship models appear near top if present
-      return mapped;
-    }
-
-    if (preflight && preflight.length > 0) {
-      return preflight.map((id) => inferModelMeta(id, selectedProvider));
-    }
-
-    return standard;
-  }, [selectedProvider, dynamicModels, discoveredModels]);
-
-  const activeMeta = useMemo(() => {
-    if (!modelId) return null;
-    return inferModelMeta(modelId, selectedProvider);
-  }, [modelId, selectedProvider]);
-
-  const allSupportedProviders = [
-    "google",
-    "openai",
-    "anthropic",
-    "deepseek",
-    "groq",
-    "mistral",
-    "openrouter",
-    "perplexity",
-  ];
+  const activeModel = useMemo(
+    () => availableModelsForProvider.find((m) => m.id === modelId) || null,
+    [availableModelsForProvider, modelId]
+  );
 
   return (
-    <section className="relative overflow-hidden bg-surface-container/35 border border-border/80 rounded-[32px] p-6 sm:p-8 shadow-sm backdrop-blur-sm transition-all duration-300">
-      {/* ambient tonal background highlight */}
-      <div className="absolute -top-16 -right-16 w-52 h-52 bg-primary/10 rounded-full blur-[60px] pointer-events-none" />
+    <section className="relative z-20 bg-surface-container/35 border border-border/80 rounded-[32px] p-6 sm:p-8 shadow-sm backdrop-blur-sm transition-all duration-300">
+      {/* clipped ambient glow wrapper so dropdowns inside section are never clipped */}
+      <div className="absolute inset-0 rounded-[32px] overflow-hidden pointer-events-none">
+        <div className="absolute -top-16 -right-16 w-52 h-52 bg-primary/10 rounded-full blur-[60px]" />
+      </div>
 
       {/* header bar with title and active status chip */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6 relative z-10">
@@ -396,7 +276,7 @@ export function ModelSelection({
           </div>
           <div>
             <h2 className="text-xl sm:text-2xl font-bold text-text tracking-tight leading-snug">
-              Intelligence & Routing
+              Intelligence &amp; Routing
             </h2>
             <p className="text-[13px] sm:text-[14px] text-text-muted">
               Configure how AI models power live meetings and queries.
@@ -459,7 +339,7 @@ export function ModelSelection({
                 </span>
               </div>
               <p className="text-[13px] text-text-muted leading-relaxed">
-                Automated multi-model failover cluster (Gemini, OpenRouter, Groq). No keys needed.
+                Automated multi-model failover cluster. No keys needed.
               </p>
             </div>
             <div
@@ -498,7 +378,7 @@ export function ModelSelection({
                 </span>
               </div>
               <p className="text-[13px] text-text-muted leading-relaxed">
-                Direct inference via your connected providers with encrypted zero-storage keys.
+                Direct inference via your connected providers with encrypted keys.
               </p>
             </div>
             <div
@@ -520,8 +400,8 @@ export function ModelSelection({
               <RiInformationLine className="w-4 h-4" />
             </div>
             <p className="text-[13px] text-text leading-relaxed">
-              Standard models are automatically routed by MeetMaxxing with high-speed failover. To
-              route queries directly through your own model choice, switch to{" "}
+              Standard models are automatically routed by MeetMaxxing with failover. To route
+              queries directly through your own model choice, switch to{" "}
               <strong className="font-semibold text-primary">Use my keys</strong>.
             </p>
           </div>
@@ -533,7 +413,7 @@ export function ModelSelection({
               </div>
               <div className="text-[13px] leading-relaxed">
                 <span className="font-bold text-text">No API keys connected.</span> Connect an API
-                provider key below to select and route to custom models.
+                provider key below to fetch available models and configure BYOK routing.
               </div>
             </div>
             {onAddKey && (
@@ -559,9 +439,9 @@ export function ModelSelection({
                 </span>
               </div>
               <div className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-none">
-                {allSupportedProviders.map((pId) => {
+                {ALL_SUPPORTED_PROVIDERS.map((pId) => {
                   const hasKey = keys.some(
-                    (k) => k.provider_id === pId && (k.status === "valid" || k.status === "unchecked")
+                    (k) => k.provider_id === pId && k.status !== "invalid"
                   );
                   const isSelected = selectedProvider === pId;
 
@@ -569,14 +449,7 @@ export function ModelSelection({
                     <button
                       key={pId}
                       type="button"
-                      onClick={() => {
-                        setSelectedProvider(pId);
-                        // If selecting provider with default models and current modelId isn't from this provider, pick default
-                        const models = STANDARD_MODELS[pId];
-                        if (models && models.length > 0 && !models.some((m) => m.id === modelId)) {
-                          updatePrefs({ model_id: models[0].id });
-                        }
-                      }}
+                      onClick={() => setSelectedProvider(pId)}
                       className={`px-3 py-1.5 rounded-full text-xs font-semibold shrink-0 transition-all flex items-center gap-1.5 border ${
                         isSelected
                           ? "bg-primary text-on-primary border-primary shadow-xs"
@@ -599,15 +472,14 @@ export function ModelSelection({
               </div>
             </div>
 
-            {/* Provider status feedback: has key vs missing key */}
-            {!hasKeyForSelectedProvider && (
-              <div className="flex items-center justify-between gap-3 p-3 rounded-2xl bg-surface2/60 border border-border/80 text-xs">
+            {!hasKeyForSelectedProvider ? (
+              <div className="flex items-center justify-between gap-3 p-3.5 rounded-2xl bg-surface2/60 border border-border/80 text-xs">
                 <div className="flex items-center gap-2 text-text-muted">
                   <RiInformationLine className="w-4 h-4 text-warning shrink-0" />
                   <span>
                     No active key connected for{" "}
-                    <strong>{PROVIDER_NAMES[selectedProvider] || selectedProvider}</strong>. Showing
-                    standard defaults.
+                    <strong>{PROVIDER_NAMES[selectedProvider] || selectedProvider}</strong>. Connect
+                    a key below to fetch available models from this endpoint.
                   </span>
                 </div>
                 {onAddKey && (
@@ -616,101 +488,112 @@ export function ModelSelection({
                     onClick={onAddKey}
                     className="inline-flex items-center gap-1 text-xs font-bold text-primary hover:underline shrink-0"
                   >
-                    Add API key to load custom models ↗
+                    Connect key
                   </button>
                 )}
               </div>
-            )}
+            ) : (
+              <>
+                {loadingModels && (
+                  <div className="flex items-center gap-2 p-3 rounded-2xl bg-surface2/40 border border-border/40 text-xs text-text-muted">
+                    <Md3LoadingIndicator size="sm" className="text-primary" />
+                    <span>
+                      Fetching available models from{" "}
+                      {PROVIDER_NAMES[selectedProvider] || selectedProvider} endpoint...
+                    </span>
+                  </div>
+                )}
 
-            {/* Dynamic model loader indicator */}
-            {loadingModels && (
-              <div className="flex items-center gap-2 p-3 rounded-2xl bg-surface2/40 border border-border/40 text-xs text-text-muted">
-                <Md3LoadingIndicator size="sm" className="text-primary" />
-                <span>
-                  Querying live models from {PROVIDER_NAMES[selectedProvider] || selectedProvider}...
-                </span>
-              </div>
-            )}
+                {!loadingModels && currentFetchError && (
+                  <div className="flex items-center justify-between gap-3 p-3 rounded-2xl bg-risk/10 border border-risk/30 text-xs text-risk">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <RiErrorWarningLine className="w-4 h-4 shrink-0" />
+                      <span className="truncate">{currentFetchError}</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => fetchProviderModels(selectedProvider)}
+                      className="inline-flex items-center gap-1 font-bold underline shrink-0"
+                    >
+                      Retry
+                    </button>
+                  </div>
+                )}
 
-            {/* Model select dropdown */}
-            <div className="flex flex-col gap-1.5">
-              <label
-                htmlFor="model-select"
-                className="text-[11px] font-bold uppercase tracking-wider text-text-muted"
-              >
-                Preferred Model (BYOK)
-              </label>
+                {/* Model select dropdown */}
+                <div className="flex flex-col gap-1.5">
+                  <div className="flex items-center justify-between max-w-xl">
+                    <label
+                      htmlFor="model-select"
+                      className="text-[11px] font-bold uppercase tracking-wider text-text-muted"
+                    >
+                      Preferred Model (BYOK)
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => fetchProviderModels(selectedProvider)}
+                      disabled={loadingModels}
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-primary hover:underline disabled:opacity-50"
+                      title="Refresh models from provider API"
+                    >
+                      {loadingModels ? (
+                        <Md3LoadingIndicator size="xs" className="text-primary" />
+                      ) : (
+                        <RiRefreshLine className="w-3.5 h-3.5" />
+                      )}
+                      <span>Refresh</span>
+                    </button>
+                  </div>
 
-              <div className="relative max-w-xl">
-                <M3Select
-                  id="model-select"
-                  value={modelId}
-                  onChange={(val) => updatePrefs({ model_id: String(val) })}
-                  placeholder="Choose an AI model"
-                  leadingIcon={RiCpuLine}
-                  options={availableModelsForProvider.map((m) => ({
-                    value: m.id,
-                    label: m.name || m.id,
-                    description: `Est: ${m.costPerMeeting}`,
-                  }))}
-                />
-              </div>
-            </div>
-
-            {/* Active Model Details: Cost-per-meeting indicator and capability tags */}
-            {activeMeta && (
-              <div className="flex flex-wrap items-center gap-2 pt-1">
-                {/* Cost per meeting indicator pill */}
-                <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-surface-container-highest border border-border/80 text-[12px] font-semibold text-text shadow-xs">
-                  <RiCoinLine className="w-3.5 h-3.5 text-primary shrink-0" />
-                  <span>Est. Cost:</span>
-                  <span className="font-mono font-bold text-primary">{activeMeta.costPerMeeting}</span>
+                  <div className="relative max-w-xl">
+                    <M3Select
+                      id="model-select"
+                      value={modelId}
+                      disabled={loadingModels || availableModelsForProvider.length === 0}
+                      onChange={(val) =>
+                        updatePrefs({
+                          model_id: String(val),
+                          provider_credential_id: activeKeyForSelectedProvider?.id || null,
+                        })
+                      }
+                      placeholder={
+                        loadingModels
+                          ? "Loading models..."
+                          : availableModelsForProvider.length === 0
+                          ? "No models returned by endpoint"
+                          : "Choose an available model"
+                      }
+                      leadingIcon={RiCpuLine}
+                      options={availableModelsForProvider.map((m) => {
+                        const ctx = formatContextWindow(m.context_window);
+                        const descParts = [
+                          m.name !== m.id ? m.id : null,
+                          ctx,
+                        ].filter(Boolean);
+                        return {
+                          value: m.id,
+                          label: m.name || m.id,
+                          description: descParts.length > 0 ? descParts.join(" • ") : undefined,
+                        };
+                      })}
+                    />
+                  </div>
                 </div>
 
-                {/* Capability tags */}
-                {activeMeta.capabilities.map((cap) => {
-                  if (cap === "Fast") {
-                    return (
-                      <span
-                        key={cap}
-                        className="px-2.5 py-1 rounded-full bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 text-[11px] font-semibold flex items-center gap-1 shadow-xs"
-                      >
-                        <RiFlashlightLine className="w-3.5 h-3.5 shrink-0" />
-                        Fast
+                {/* Real endpoint metadata for currently active model */}
+                {(activeModel || modelId) && (
+                  <div className="flex flex-wrap items-center gap-2 pt-1 text-xs">
+                    <span className="px-2.5 py-1 rounded-full bg-surface-container-highest border border-border/80 font-mono text-[11px] text-text">
+                      {activeModel?.id || modelId}
+                    </span>
+                    {activeModel?.context_window && (
+                      <span className="px-2.5 py-1 rounded-full bg-primary/10 border border-primary/20 text-[11px] font-semibold text-primary">
+                        {formatContextWindow(activeModel.context_window)}
                       </span>
-                    );
-                  }
-                  if (cap === "Deep Reasoning") {
-                    return (
-                      <span
-                        key={cap}
-                        className="px-2.5 py-1 rounded-full bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 border border-indigo-500/20 text-[11px] font-semibold flex items-center gap-1 shadow-xs"
-                      >
-                        <RiBrainLine className="w-3.5 h-3.5 shrink-0" />
-                        Deep Reasoning
-                      </span>
-                    );
-                  }
-                  if (cap === "Vision") {
-                    return (
-                      <span
-                        key={cap}
-                        className="px-2.5 py-1 rounded-full bg-sky-500/10 text-sky-600 dark:text-sky-400 border border-sky-500/20 text-[11px] font-semibold flex items-center gap-1 shadow-xs"
-                      >
-                        <RiEyeLine className="w-3.5 h-3.5 shrink-0" />
-                        Vision
-                      </span>
-                    );
-                  }
-                  return null;
-                })}
-
-                {activeMeta.description && (
-                  <span className="text-[12px] text-text-muted ml-1 hidden sm:inline">
-                    {activeMeta.description}
-                  </span>
+                    )}
+                  </div>
                 )}
-              </div>
+              </>
             )}
           </div>
         )}

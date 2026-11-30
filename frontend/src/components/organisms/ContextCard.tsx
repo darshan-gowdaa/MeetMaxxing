@@ -72,7 +72,7 @@ export default function ContextCard({
  };
 
  return (
- <div className={`group relative rounded-[24px] border spring flex flex-col h-[220px] overflow-visible ${variant}`}>
+ <div className={`group relative ${menuOpen ? "z-40" : ""} rounded-[24px] border spring flex flex-col h-[220px] overflow-visible ${variant}`}>
  {/* 3-Dots Menu (Top Right) */}
  <div className="absolute top-4 right-4 z-20"ref={menuRef}>
  <button
