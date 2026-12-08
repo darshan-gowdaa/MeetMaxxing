@@ -54,7 +54,38 @@ jobs:
           QDRANT_URL: ":memory:"
           # KEK_SECRET must be 64 hex chars (32-byte AES key)
           KEK_SECRET: "0000000000000000000000000000000000000000000000000000000000000000"
-        run: uv run pytest tests/test_api_keys.py -v --tb=short
+        run: uv run pytest tests/ --ignore=tests/test_suite.py -v --tb=short
+
+  extension:
+    name: Extension — Lint, Build & Syntax Check
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: extension/sidebar-app/package-lock.json
+
+      - name: Install sidebar dependencies
+        working-directory: extension/sidebar-app
+        run: npm ci
+
+      - name: Lint sidebar (oxlint)
+        working-directory: extension/sidebar-app
+        run: npm run lint
+
+      - name: Build sidebar
+        working-directory: extension/sidebar-app
+        run: npm run build
+
+      - name: Syntax check extension scripts
+        run: |
+          for f in extension/*.js; do
+            node --check "$f"
+          done
 
   frontend:
     name: Frontend — Lint & Build
