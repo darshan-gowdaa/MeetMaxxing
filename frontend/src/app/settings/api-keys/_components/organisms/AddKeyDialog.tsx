@@ -568,17 +568,17 @@ export function AddKeyDialog({
                 size="small"
                 onClick={handleTestConnection}
                 disabled={testing || !keyValue.trim()}
-                className="h-9 min-w-[164px]"
+                className="min-w-[156px]"
               >
                 {testing ? (
                   <>
                     <Md3LoadingIndicator slot="icon" size="xs" className="text-primary" />
-                    <span>Testing Connection...</span>
+                    <span>Testing connection</span>
                   </>
                 ) : (
                   <>
-                    <RiPulseLine slot="icon" className="w-3.5 h-3.5 text-primary" />
-                    <span>Test Connection</span>
+                    <RiPulseLine slot="icon" className="w-4 h-4 text-text-muted" />
+                    <span>Test connection</span>
                   </>
                 )}
               </M3eButton>
@@ -656,22 +656,23 @@ export function AddKeyDialog({
             <div className="flex items-center gap-2">
               <M3eButton
                 variant="text"
+                size="small"
                 onClick={onCancel}
                 disabled={saving}
-                className="h-10"
               >
                 Cancel
               </M3eButton>
               <M3eButton
                 variant="filled"
+                size="small"
                 type="submit"
                 disabled={saving || testing || !testResult?.valid}
-                className="h-10 min-w-[112px]"
+                className="min-w-[104px]"
               >
                 {saving ? (
                   <Md3LoadingIndicator size="xs" className="text-on-primary" />
                 ) : (
-                  "Save Key"
+                  "Save key"
                 )}
               </M3eButton>
             </div>

@@ -2,26 +2,28 @@
 
 import { RiAddLine } from "@remixicon/react";
 import { M3eButton } from "@m3e/react/button";
+import { M3eHeading } from "@m3e/react/heading";
 
 export function ApiKeysHero({ onAdd }: { onAdd: () => void }) {
   return (
-    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 min-h-[72px]">
-      <div className="flex flex-col gap-1.5">
-        <h1 className="text-[28px] sm:text-3xl font-black text-text tracking-tight">
+    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 min-h-[68px]">
+      <div className="flex flex-col gap-1">
+        <M3eHeading variant="headline" size="small" level={1} className="text-text font-medium">
           API Keys
-        </h1>
+        </M3eHeading>
         <p className="text-sm text-text-muted">
-          Connect AI model providers and manage encrypted credentials. Your keys are never logged.
+          Connect AI providers and manage encrypted credentials
         </p>
       </div>
 
       <M3eButton
         variant="filled"
+        size="small"
         onClick={onAdd}
-        className="shrink-0 h-10 min-w-[116px]"
+        className="shrink-0 min-w-[120px]"
       >
         <RiAddLine slot="icon" className="w-4 h-4" aria-hidden="true" />
-        Add Key
+        Add key
       </M3eButton>
     </div>
   );

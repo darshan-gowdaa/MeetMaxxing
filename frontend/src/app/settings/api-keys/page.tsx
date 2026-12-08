@@ -5,6 +5,7 @@ import { AnimatePresence } from "framer-motion";
 import { RiKey2Line, RiPlugLine } from "@remixicon/react";
 import { M3eCard } from "@m3e/react/card";
 import { M3eDivider } from "@m3e/react/divider";
+import { M3eHeading } from "@m3e/react/heading";
 import { useAuth } from "@/lib/auth-context";
 import { Provider, ApiKey } from "./types";
 import { useSnackbar } from "@/components/providers/SnackbarProvider";
@@ -217,20 +218,22 @@ export default function ApiKeysPage() {
             {providers.filter((p) => keys.some((k) => k.provider_id === p.id)).length > 0 && (
               <div id="configured-providers" className="flex flex-col gap-3 scroll-mt-24">
                 <div className="flex flex-col gap-1 px-1">
-                  <h2 className="text-base font-bold text-text flex items-center gap-2">
-                    <RiKey2Line className="w-4 h-4 text-primary" />
-                    Configured Providers
-                  </h2>
+                  <div className="flex items-center gap-2">
+                    <RiKey2Line className="w-4 h-4 text-text-muted" aria-hidden="true" />
+                    <M3eHeading variant="title" size="medium" level={2} className="text-text font-medium">
+                      Configured providers
+                    </M3eHeading>
+                  </div>
                   <p className="text-xs text-text-muted">
-                    Active API keys connected to your workspace. Test live latency or manage keys.
+                    Encrypted keys active in your workspace
                   </p>
                 </div>
                 <M3eCard
                   variant="filled"
-                  className="rounded-[28px] overflow-hidden"
+                  className="rounded-[24px] overflow-hidden block"
                   style={{
-                    ["--m3e-card-shape" as string]: "28px",
-                    ["--m3e-card-container-color" as string]: "var(--surface-container-low)",
+                    ["--m3e-card-shape" as string]: "24px",
+                    ["--m3e-filled-card-container-color" as string]: "var(--surface-container-low)",
                   }}
                 >
                   {[...providers]
@@ -259,15 +262,17 @@ export default function ApiKeysPage() {
             {providers.some((p) => !keys.some((k) => k.provider_id === p.id)) && (
               <div id="available-providers" className="flex flex-col gap-3 scroll-mt-24">
                 <div className="flex flex-col gap-1 px-1">
-                  <h2 className="text-base font-bold text-text flex items-center gap-2">
-                    <RiPlugLine className="w-4 h-4 text-primary" />
-                    {keys.length > 0 ? "Available Providers" : "Connect a Provider"}
-                  </h2>
+                  <div className="flex items-center gap-2">
+                    <RiPlugLine className="w-4 h-4 text-text-muted" aria-hidden="true" />
+                    <M3eHeading variant="title" size="medium" level={2} className="text-text font-medium">
+                      {keys.length > 0 ? "Available providers" : "Connect a provider"}
+                    </M3eHeading>
+                  </div>
                   <p className="text-xs text-text-muted">
-                    Choose any supported provider to store encrypted credentials and rank live models.
+                    Connect a supported provider to verify and rank live models
                   </p>
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
                   {[...providers]
                     .filter((p) => !keys.some((k) => k.provider_id === p.id))
                     .sort((a, b) => {

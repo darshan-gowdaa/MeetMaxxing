@@ -23,34 +23,26 @@ const PROVIDER_DOMAINS: Record<string, string> = {
 function ProviderGlyph({
   provider,
   domain,
-  size = "md",
 }: {
   provider: Provider;
   domain?: string;
-  size?: "sm" | "md";
 }) {
   const [imgError, setImgError] = useState(false);
-  const boxCls = size === "sm" ? "w-11 h-11 rounded-2xl" : "w-12 h-12 rounded-full";
-  const imgSize = size === "sm" ? 24 : 28;
 
   return (
-    <div
-      className={`${boxCls} bg-surface-container-lowest border border-outline-variant/20 flex items-center justify-center overflow-hidden shrink-0 shadow-xs`}
-    >
+    <div className="w-10 h-10 rounded-xl bg-surface-container border border-outline-variant/40 flex items-center justify-center overflow-hidden shrink-0">
       {domain && !imgError ? (
         /* eslint-disable-next-line @next/next/no-img-element */
         <img
           src={`https://www.google.com/s2/favicons?domain=${domain}&sz=128`}
           alt={provider.name}
-          width={imgSize}
-          height={imgSize}
-          className="rounded-md object-contain"
+          width={22}
+          height={22}
+          className="rounded-sm object-contain"
           onError={() => setImgError(true)}
         />
       ) : (
-        <div className="w-full h-full bg-primary-container flex items-center justify-center text-on-primary-container">
-          <RiPlugLine className="w-5 h-5" aria-hidden="true" />
-        </div>
+        <RiPlugLine className="w-4 h-4 text-text-muted" aria-hidden="true" />
       )}
     </div>
   );
@@ -82,84 +74,80 @@ export function ProviderCard({
     return (
       <M3eCard
         variant="outlined"
-        className="rounded-[24px] p-5 min-h-[156px] h-full flex flex-col justify-between gap-4 transition-colors"
+        className="rounded-[20px] h-full block"
         style={{
-          ["--m3e-card-shape" as string]: "24px",
-          ["--m3e-card-container-color" as string]: "var(--surface-container-low)",
-          ["--m3e-card-outline-color" as string]: "var(--outline-variant)",
+          ["--m3e-card-shape" as string]: "20px",
+          ["--m3e-outlined-card-container-color" as string]: "var(--surface-container-low)",
+          ["--m3e-outlined-card-outline-color" as string]: "var(--outline-variant)",
         }}
       >
-        <div className="flex items-start justify-between gap-3">
-          <div className="flex items-center gap-3 min-w-0">
-            <ProviderGlyph provider={provider} domain={domain} size="sm" />
-            <div className="flex flex-col min-w-0">
-              <h3 className="font-bold text-[15px] text-text tracking-tight truncate">
-                {provider.name}
-              </h3>
-              <span className="text-xs text-text-muted truncate">
-                {domain || "Custom endpoint"}
-              </span>
+        <div className="p-5 min-h-[164px] h-full flex flex-col justify-between gap-4">
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0">
+              <ProviderGlyph provider={provider} domain={domain} />
+              <div className="flex flex-col min-w-0 gap-0.5">
+                <h3 className="font-medium text-[15px] text-text truncate">
+                  {provider.name}
+                </h3>
+                <span className="text-xs text-text-muted truncate">
+                  {domain || "Custom endpoint"}
+                </span>
+              </div>
             </div>
+
+            <span
+              className={`inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-medium shrink-0 border ${
+                isFree
+                  ? "bg-success-container/50 text-on-success-container border-success/20"
+                  : "bg-surface-container text-text-muted border-outline-variant/40"
+              }`}
+            >
+              {isFree ? "Free tier" : provider.pricing || "BYOK"}
+            </span>
           </div>
 
-          <span
-            className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-semibold shrink-0 border ${
-              isFree
-                ? "bg-success-container/60 text-on-success-container border-success/25"
-                : "bg-surface-container-high text-text-muted border-outline-variant/40"
-            }`}
-          >
-            {isFree ? "Free Tier" : provider.pricing || "BYOK"}
-          </span>
-        </div>
+          <div className="flex items-center justify-between gap-2">
+            <M3eButton
+              variant="tonal"
+              size="small"
+              onClick={onAdd}
+              className="min-w-[104px]"
+            >
+              <RiAddLine slot="icon" className="w-4 h-4" aria-hidden="true" />
+              Connect
+            </M3eButton>
 
-        <div className="flex items-center justify-between gap-2 pt-1">
-          <M3eButton
-            variant="tonal"
-            size="small"
-            onClick={onAdd}
-            className="h-9 min-w-[108px]"
-          >
-            <RiAddLine slot="icon" className="w-4 h-4" aria-hidden="true" />
-            Connect
-          </M3eButton>
-
-          <M3eIconButton
-            size="small"
-            onClick={onHelp}
-            aria-label={`${provider.name} setup docs`}
-            title="Setup guide"
-          >
-            <RiQuestionLine className="w-4 h-4 text-text-muted" aria-hidden="true" />
-          </M3eIconButton>
+            <M3eIconButton
+              size="small"
+              onClick={onHelp}
+              aria-label={`${provider.name} setup guide`}
+              title="Setup guide"
+            >
+              <RiQuestionLine className="w-4 h-4 text-text-muted" aria-hidden="true" />
+            </M3eIconButton>
+          </div>
         </div>
       </M3eCard>
     );
   }
 
   return (
-    <div className="p-4 sm:p-5 min-h-[84px] flex flex-col md:grid md:grid-cols-[240px_1fr_auto] md:items-center gap-4 md:gap-6 hover:bg-surface-container/60 transition-colors">
+    <div className="p-5 sm:p-6 min-h-[88px] flex flex-col md:grid md:grid-cols-[232px_1fr_auto] md:items-center gap-4 md:gap-6 hover:bg-surface-container/50 transition-colors">
       {/* Column 1: Leading Avatar & Title */}
-      <div className="flex items-center gap-4 min-w-0">
-        <ProviderGlyph provider={provider} domain={domain} size="md" />
-        <div className="flex flex-col gap-1 min-w-0">
-          <h3 className="font-bold text-[16px] text-text tracking-tight truncate">
+      <div className="flex items-center gap-3.5 min-w-0">
+        <ProviderGlyph provider={provider} domain={domain} />
+        <div className="flex flex-col gap-0.5 min-w-0">
+          <h3 className="font-medium text-[15px] text-text truncate">
             {provider.name}
           </h3>
-          <span
-            className={`inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold w-fit border ${
-              isFree
-                ? "bg-success-container/60 text-on-success-container border-success/25"
-                : "bg-surface-container-high text-text-muted border-outline-variant/40"
-            }`}
-          >
-            {isFree ? "Free Tier" : provider.pricing}
+          <span className="text-xs text-text-muted">
+            {isFree ? "Free tier available" : provider.pricing || "Pay per use"}
           </span>
         </div>
       </div>
 
       {/* Column 2: Connected Key Chips */}
-      <div className="flex items-center gap-2.5 flex-wrap min-h-[36px]">
+      <div className="flex items-center gap-2 flex-wrap min-h-[36px]">
         {apiKeys.map((key) => (
           <ApiKeyBadge key={key.id} apiKey={key} onCheck={onCheck} onDelete={onDelete} />
         ))}
@@ -174,18 +162,18 @@ export function ProviderCard({
             onClick={() => onCheck(activeKey.id)}
             disabled={isChecking}
             aria-label={`Ping connection for ${provider.name}`}
-            className="h-9 min-w-[112px]"
-            title="Test connection and check latency"
+            className="min-w-[116px]"
+            title="Test connection and measure latency"
           >
             {isChecking ? (
               <>
                 <Md3LoadingIndicator slot="icon" size="xs" className="text-primary" />
-                <span>Testing...</span>
+                <span>Testing</span>
               </>
             ) : (
               <>
-                <RiPulseLine slot="icon" className="w-4 h-4 text-primary" aria-hidden="true" />
-                <span>
+                <RiPulseLine slot="icon" className="w-4 h-4 text-text-muted" aria-hidden="true" />
+                <span className="tabular-nums">
                   Ping
                   {activeKey.latency_ms !== undefined && activeKey.latency_ms !== null
                     ? ` · ${activeKey.latency_ms}ms`
@@ -200,7 +188,7 @@ export function ProviderCard({
           variant="tonal"
           size="small"
           onClick={onAdd}
-          className="h-9 min-w-[84px]"
+          className="min-w-[84px]"
         >
           <RiAddLine slot="icon" className="w-4 h-4" aria-hidden="true" />
           Add
@@ -212,7 +200,7 @@ export function ProviderCard({
           aria-label={`${provider.name} setup docs`}
           title="Setup docs"
         >
-          <RiQuestionLine className="w-5 h-5 text-text-muted" aria-hidden="true" />
+          <RiQuestionLine className="w-4 h-4 text-text-muted" aria-hidden="true" />
         </M3eIconButton>
       </div>
     </div>

@@ -119,36 +119,34 @@ export function ApiKeyBadge({
       onMouseLeave={() => setShowPopover(false)}
     >
       <div
-        className={`flex items-center gap-2 rounded-full pl-3 pr-1.5 py-1.5 border shadow-sm ${getStatusColor()} transition-colors`}
+        className={`flex items-center gap-2 rounded-lg pl-3 pr-1.5 py-1.5 border ${getStatusColor()} transition-colors`}
       >
         <button
           type="button"
           onClick={() => setShowPopover((prev) => !prev)}
-          className="flex items-center gap-1.5 focus:outline-none"
+          className="flex items-center gap-2 focus:outline-none"
           aria-label={`View status details for key ending ${key.last4}`}
           aria-expanded={showPopover}
         >
-          <div className="relative flex h-2 w-2 shrink-0">
-            <span
-              className={`relative inline-flex rounded-full h-2 w-2 ${
-                key.status === "unchecked" ? "bg-warning animate-pulse" : getDotColor()
-              }`}
-            />
-          </div>
+          <span
+            className={`inline-block rounded-full h-2 w-2 shrink-0 ${
+              key.status === "unchecked" ? "bg-warning" : getDotColor()
+            }`}
+          />
 
           {key.label && (
-            <span className="text-[13px] font-bold truncate max-w-[100px]">{key.label}</span>
+            <span className="text-[13px] font-medium truncate max-w-[112px]">{key.label}</span>
           )}
 
-          <span className="text-[13px] font-mono tracking-widest opacity-80 shrink-0">
+          <span className="text-xs font-mono tabular-nums tracking-wider opacity-85 shrink-0">
             ••••{key.last4}
           </span>
         </button>
 
-        {/* Latency badge when available */}
+        {/* Latency readout when available */}
         {key.latency_ms !== undefined && key.latency_ms !== null && (
-          <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded-full bg-surface-container-high/70 border border-border/50 text-text shrink-0">
-            {key.latency_ms}ms
+          <span className="text-[11px] font-mono tabular-nums px-1.5 py-0.5 rounded bg-surface-container-high/80 text-text-muted shrink-0">
+            {key.latency_ms} ms
           </span>
         )}
 

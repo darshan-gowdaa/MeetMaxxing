@@ -18,6 +18,7 @@ import { useSnackbar } from "@/components/providers/SnackbarProvider";
 import { M3eCard } from "@m3e/react/card";
 import { M3eButton } from "@m3e/react/button";
 import { M3eDivider } from "@m3e/react/divider";
+import { M3eHeading } from "@m3e/react/heading";
 import { M3eFilterChip, M3eFilterChipSet } from "@m3e/react/chips";
 import { M3Select } from "@/components/atoms/M3Select";
 import { Md3LoadingIndicator } from "@/components/atoms/Md3Loading";
@@ -347,200 +348,178 @@ export function ModelSelection({
   return (
     <M3eCard
       variant="filled"
-      className="relative z-20 rounded-[28px] p-6 sm:p-8 min-h-[348px]"
+      className="relative z-20 rounded-[24px] block w-full"
       style={{
-        ["--m3e-card-shape" as string]: "28px",
-        ["--m3e-card-container-color" as string]: "var(--surface-container-low)",
+        ["--m3e-card-shape" as string]: "24px",
+        ["--m3e-filled-card-container-color" as string]: "var(--surface-container-low)",
       }}
     >
-      {/* Header bar */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6 min-h-[52px]">
-        <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-[18px] bg-primary-container text-on-primary-container flex items-center justify-center shrink-0">
-            <RiCpuLine className="w-5 h-5" />
+      <div className="p-6 sm:p-8 flex flex-col gap-6">
+        {/* Header bar */}
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 min-h-[48px]">
+          <div className="flex items-center gap-3.5 min-w-0">
+            <div className="w-10 h-10 rounded-xl bg-surface-container-high border border-outline-variant/40 text-text flex items-center justify-center shrink-0">
+              <RiCpuLine className="w-5 h-5" aria-hidden="true" />
+            </div>
+            <div className="flex flex-col gap-0.5 min-w-0">
+              <M3eHeading variant="title" size="large" level={2} className="text-text font-medium">
+                AI routing &amp; models
+              </M3eHeading>
+              <p className="text-xs sm:text-sm text-text-muted">
+                Choose automatic built-in failover or route through your own API key
+              </p>
+            </div>
           </div>
-          <div>
-            <h2 className="text-xl sm:text-2xl font-bold text-text tracking-tight leading-snug">
-              AI Routing &amp; Models
-            </h2>
-            <p className="text-[13px] sm:text-[14px] text-text-muted">
-              Choose standard automatic routing or connect your own provider key.
-            </p>
-          </div>
-        </div>
 
-        <div className="shrink-0 self-start sm:self-auto h-8 flex items-center">
-          {isSmart ? (
-            <div className="inline-flex items-center gap-1.5 px-3.5 h-8 rounded-full text-xs font-bold bg-primary-container text-on-primary-container border border-primary/25">
-              <RiSparklingFill className="w-3.5 h-3.5" />
-              <span>Active: MeetMaxxing AI</span>
-            </div>
-          ) : !hasAnyUsableKey ? (
-            <div className="inline-flex items-center gap-1.5 px-3.5 h-8 rounded-full text-xs font-bold bg-risk-container text-on-risk-container border border-risk/30">
-              <RiErrorWarningLine className="w-3.5 h-3.5" />
-              <span>Key Needed</span>
-            </div>
-          ) : (
-            <div className="inline-flex items-center gap-1.5 px-3.5 h-8 rounded-full text-xs font-bold bg-warning-container text-on-warning-container border border-warning/30">
-              <RiKey2Fill className="w-3.5 h-3.5" />
-              <span className="truncate max-w-[190px]">
-                Active: {modelId ? `Custom (${activeModel?.name || modelId})` : "Custom Key"}
+          <div className="shrink-0 self-start sm:self-auto flex items-center">
+            {isSmart ? (
+              <span className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-medium bg-surface-container-high text-text border border-outline-variant/50">
+                <span className="w-1.5 h-1.5 rounded-full bg-primary" />
+                <span>Automatic routing</span>
               </span>
-            </div>
-          )}
+            ) : !hasAnyUsableKey ? (
+              <span className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-medium bg-risk-container text-on-risk-container border border-risk/30">
+                <RiErrorWarningLine className="w-4 h-4" aria-hidden="true" />
+                <span>Key required</span>
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-medium bg-surface-container-high text-text border border-outline-variant/50">
+                <span className="w-1.5 h-1.5 rounded-full bg-success" />
+                <span className="truncate max-w-[220px] font-mono tabular-nums">
+                  {getProviderName(selectedProvider)} · {activeModel?.name || modelId || "Auto"}
+                </span>
+              </span>
+            )}
+          </div>
         </div>
-      </div>
 
-      {/* Mode cards */}
-      <div className="flex flex-col gap-3 relative z-10 mb-6">
-        <label className="text-[11px] font-bold uppercase tracking-wider text-text-muted">
-          Routing Mode
-        </label>
-        <div
-          className="grid grid-cols-1 sm:grid-cols-2 gap-3.5"
-          role="radiogroup"
-          aria-label="Routing Mode"
-        >
-          <button
-            type="button"
-            onClick={() => void updatePrefs({ mode: "smart" })}
-            className={`relative flex items-start gap-4 p-4 sm:p-5 rounded-[24px] border-2 text-left cursor-pointer transition-all duration-300 active:scale-[0.98] ${
-              isSmart
-                ? "bg-primary-container/20 border-primary text-text shadow-sm ring-2 ring-primary/20"
-                : "bg-surface hover:bg-surface-container/60 border-border/60 text-text-muted hover:border-border"
-            }`}
+        {/* Mode selection */}
+        <div className="flex flex-col gap-3">
+          <span className="text-xs font-medium text-text-muted">Routing mode</span>
+          <div
+            className="grid grid-cols-1 md:grid-cols-2 gap-4"
+            role="radiogroup"
+            aria-label="Routing mode"
           >
-            <div
-              className={`w-11 h-11 rounded-[16px] flex items-center justify-center shrink-0 transition-colors ${
+            <button
+              type="button"
+              onClick={() => void updatePrefs({ mode: "smart" })}
+              className={`flex items-start gap-4 p-5 rounded-2xl border text-left cursor-pointer transition-colors min-h-[104px] ${
                 isSmart
-                  ? "bg-primary text-on-primary shadow-xs"
-                  : "bg-surface-container-highest text-text-muted"
+                  ? "bg-surface-container-high border-primary/70 text-text ring-1 ring-primary/40"
+                  : "bg-surface-container border-outline-variant/40 text-text-muted hover:bg-surface-container-high/60"
               }`}
             >
-              <RiSparklingFill className="w-5 h-5" />
-            </div>
-            <div className="flex-1 min-w-0 pr-6">
-              <div className="flex items-center gap-2 mb-1">
-                <span className="font-bold text-[15px] text-text">Automatic</span>
-                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-primary-container/60 text-on-primary-container uppercase tracking-wide">
-                  Zero Setup
-                </span>
+              <div
+                className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 transition-colors ${
+                  isSmart
+                    ? "bg-primary text-on-primary"
+                    : "bg-surface-container-highest text-text-muted"
+                }`}
+              >
+                <RiSparklingFill className="w-4 h-4" aria-hidden="true" />
               </div>
-              <p className="text-[13px] text-text-muted leading-relaxed">
-                Uses MeetMaxxing&apos;s built-in multi-model failover automatically.
-              </p>
-            </div>
-            <div
-              className={`w-5 h-5 rounded-full flex items-center justify-center shrink-0 mt-0.5 border-2 transition-all ${
-                isSmart ? "border-primary bg-primary" : "border-text-muted/40 bg-transparent"
-              }`}
-            >
-              {isSmart && <div className="w-2 h-2 rounded-full bg-on-primary" />}
-            </div>
-          </button>
+              <div className="flex-1 min-w-0 pr-2">
+                <div className="flex items-center gap-2 mb-1">
+                  <span className="font-medium text-[15px] text-text">Automatic</span>
+                  <span className="text-xs font-mono text-text-muted">Built-in</span>
+                </div>
+                <p className="text-xs text-text-muted leading-relaxed">
+                  Selects healthy models across MeetMaxxing providers with automatic failover.
+                </p>
+              </div>
+              <div
+                className={`w-5 h-5 rounded-full flex items-center justify-center shrink-0 mt-0.5 border-2 transition-colors ${
+                  isSmart ? "border-primary bg-primary" : "border-outline bg-transparent"
+                }`}
+              >
+                {isSmart && <div className="w-2 h-2 rounded-full bg-on-primary" />}
+              </div>
+            </button>
 
-          <button
-            type="button"
-            onClick={() => void updatePrefs({ mode: "manual" })}
-            className={`relative flex items-start gap-4 p-4 sm:p-5 rounded-[24px] border-2 text-left cursor-pointer transition-all duration-300 active:scale-[0.98] ${
-              !isSmart
-                ? "bg-warning-container/30 border-warning text-text shadow-sm ring-2 ring-warning/20"
-                : "bg-surface hover:bg-surface-container/60 border-border/60 text-text-muted hover:border-border"
-            }`}
-          >
-            <div
-              className={`w-11 h-11 rounded-[16px] flex items-center justify-center shrink-0 transition-colors ${
+            <button
+              type="button"
+              onClick={() => void updatePrefs({ mode: "manual" })}
+              className={`flex items-start gap-4 p-5 rounded-2xl border text-left cursor-pointer transition-colors min-h-[104px] ${
                 !isSmart
-                  ? "bg-warning text-on-warning shadow-xs"
-                  : "bg-surface-container-highest text-text-muted"
+                  ? "bg-surface-container-high border-primary/70 text-text ring-1 ring-primary/40"
+                  : "bg-surface-container border-outline-variant/40 text-text-muted hover:bg-surface-container-high/60"
               }`}
             >
-              <RiKey2Fill className="w-5 h-5" />
-            </div>
-            <div className="flex-1 min-w-0 pr-6">
-              <div className="flex items-center gap-2 mb-1">
-                <span className="font-bold text-[15px] text-text">Use my own key</span>
-                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-warning-container text-on-warning-container uppercase tracking-wide">
-                  Custom
-                </span>
+              <div
+                className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 transition-colors ${
+                  !isSmart
+                    ? "bg-primary text-on-primary"
+                    : "bg-surface-container-highest text-text-muted"
+                }`}
+              >
+                <RiKey2Fill className="w-4 h-4" aria-hidden="true" />
               </div>
-              <p className="text-[13px] text-text-muted leading-relaxed">
-                Route requests directly through your own encrypted provider keys.
-              </p>
-            </div>
-            <div
-              className={`w-5 h-5 rounded-full flex items-center justify-center shrink-0 mt-0.5 border-2 transition-all ${
-                !isSmart ? "border-warning bg-warning" : "border-text-muted/40 bg-transparent"
-              }`}
-            >
-              {!isSmart && <div className="w-2 h-2 rounded-full bg-on-warning" />}
-            </div>
-          </button>
+              <div className="flex-1 min-w-0 pr-2">
+                <div className="flex items-center gap-2 mb-1">
+                  <span className="font-medium text-[15px] text-text">Custom key</span>
+                  <span className="text-xs font-mono text-text-muted">BYOK</span>
+                </div>
+                <p className="text-xs text-text-muted leading-relaxed">
+                  Routes chat, memory search, and summaries strictly through your connected key.
+                </p>
+              </div>
+              <div
+                className={`w-5 h-5 rounded-full flex items-center justify-center shrink-0 mt-0.5 border-2 transition-colors ${
+                  !isSmart ? "border-primary bg-primary" : "border-outline bg-transparent"
+                }`}
+              >
+                {!isSmart && <div className="w-2 h-2 rounded-full bg-on-primary" />}
+              </div>
+            </button>
+          </div>
         </div>
-      </div>
 
-      {/* Model selection or M3 missing-key prompt */}
-      <div className="relative z-10 pt-4 border-t border-border/60">
+        <M3eDivider />
+
+        {/* Configuration / Model selection body */}
         {isSmart ? (
-          <div className="flex items-center gap-3.5 p-4 rounded-[22px] bg-primary-container/20 border border-primary/20 text-text transition-all">
-            <div className="w-8 h-8 rounded-full bg-primary/10 text-primary flex items-center justify-center shrink-0">
-              <RiInformationLine className="w-4 h-4" />
-            </div>
-            <p className="text-[13px] text-text leading-relaxed">
-              MeetMaxxing automatically selects healthy models with failover. To run on your own
-              account and pick a specific model, switch to{" "}
-              <strong className="font-semibold text-primary">Use my own key</strong>.
+          <div className="flex items-center gap-3.5 p-4 rounded-2xl bg-surface-container border border-outline-variant/40 min-h-[72px]">
+            <RiInformationLine className="w-4 h-4 text-text-muted shrink-0" aria-hidden="true" />
+            <p className="text-xs sm:text-[13px] text-text-muted leading-relaxed">
+              MeetMaxxing routes requests automatically with failover. Switch to{" "}
+              <strong className="font-medium text-text">Custom key</strong> to bind your own API credential and model.
             </p>
           </div>
         ) : !hasAnyUsableKey ? (
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-5 rounded-[24px] bg-warning-container/40 border border-warning/40 text-text transition-all">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-5 rounded-2xl bg-surface-container border border-outline-variant/50 min-h-[88px]">
             <div className="flex items-start gap-3">
-              <div className="w-9 h-9 rounded-2xl bg-warning/20 text-warning flex items-center justify-center shrink-0 mt-0.5">
-                <RiErrorWarningLine className="w-5 h-5" />
-              </div>
-              <div className="text-[13px] leading-relaxed">
-                <p className="font-bold text-text mb-0.5">
-                  Action needed: Configure a provider key
-                </p>
+              <RiErrorWarningLine className="w-4 h-4 text-warning shrink-0 mt-0.5" aria-hidden="true" />
+              <div className="text-xs sm:text-[13px] leading-relaxed">
+                <p className="font-medium text-text mb-0.5">Configure a provider key</p>
                 <p className="text-text-muted">
-                  Custom key routing is active, but no working key is connected yet. Add a key
-                  below or switch back to Automatic routing so your meetings continue without
-                  interruption.
+                  Custom key mode is active, but no working credential is connected yet. Add a key below or switch to Automatic.
                 </p>
               </div>
             </div>
-            <div className="flex items-center gap-2 shrink-0 flex-wrap">
-              <button
-                type="button"
-                onClick={() => void updatePrefs({ mode: "smart" })}
-                className="inline-flex items-center justify-center px-4 py-2 rounded-full border border-border bg-surface hover:bg-surface-container text-text text-xs font-semibold transition-all active:scale-[0.98]"
-              >
-                Use Automatic
-              </button>
+            <div className="flex items-center gap-2 shrink-0">
+              <M3eButton variant="outlined" size="small" onClick={() => void updatePrefs({ mode: "smart" })}>
+                Use automatic
+              </M3eButton>
               {onAddKey && (
-                <button
-                  type="button"
-                  onClick={onAddKey}
-                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-full bg-warning hover:brightness-110 text-on-warning text-xs font-bold transition-all active:scale-[0.98]"
-                >
-                  <RiAddLine className="w-4 h-4" /> Configure Key
-                </button>
+                <M3eButton variant="filled" size="small" onClick={onAddKey}>
+                  <RiAddLine slot="icon" className="w-4 h-4" aria-hidden="true" />
+                  Connect key
+                </M3eButton>
               )}
             </div>
           </div>
         ) : (
-          <div className="flex flex-col gap-4">
-            {/* Provider selection tabs (M3E FilterChipSet) */}
-            <div>
-              <div className="flex items-center justify-between mb-2">
-                <label className="text-[11px] font-bold uppercase tracking-wider text-text-muted">
-                  Provider
-                </label>
-                <span className="text-[12px] text-primary font-medium">
-                  {keys.length} key{keys.length > 1 ? "s" : ""} connected
+          <div className="flex flex-col gap-5">
+            {/* Provider strip */}
+            <div className="flex flex-col gap-2.5">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-medium text-text-muted">Provider</span>
+                <span className="text-xs font-mono tabular-nums text-text-muted">
+                  {keys.length} {keys.length === 1 ? "key" : "keys"} connected
                 </span>
               </div>
-              <M3eFilterChipSet className="min-h-[36px] flex flex-wrap gap-1.5">
+              <M3eFilterChipSet className="min-h-[36px] flex flex-wrap gap-2">
                 {(providerTabs.length > 0 ? providerTabs : ALL_SUPPORTED_PROVIDERS).map((pId) => {
                   const hasKey = keys.some(
                     (k) => k.provider_id === pId && k.status !== "invalid"
@@ -553,7 +532,6 @@ export function ModelSelection({
                       variant="outlined"
                       selected={isSelected}
                       onClick={() => setSelectedProvider(pId)}
-                      className="h-8"
                     >
                       <span>{getProviderName(pId)}</span>
                       {hasKey && (
@@ -570,80 +548,48 @@ export function ModelSelection({
               </M3eFilterChipSet>
             </div>
 
-            <M3eDivider />
-
             {!hasKeyForSelectedProvider ? (
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 rounded-[20px] bg-surface-container border border-outline-variant/40 text-xs min-h-[84px]">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-5 rounded-2xl bg-surface-container border border-outline-variant/40 text-xs min-h-[88px]">
                 <div className="flex items-center gap-2.5 text-text-muted">
-                  <RiInformationLine className="w-4 h-4 text-warning shrink-0" />
+                  <RiInformationLine className="w-4 h-4 shrink-0" aria-hidden="true" />
                   <span>
-                    No key connected for <strong>{getProviderName(selectedProvider)}</strong> yet. Add
-                    one below to verify and rank live models.
+                    No working key configured for{" "}
+                    <strong className="font-medium text-text">{getProviderName(selectedProvider)}</strong>. Connect a key below to rank live models.
                   </span>
                 </div>
                 {onAddKey && (
-                  <M3eButton variant="tonal" size="small" onClick={onAddKey} className="h-9 shrink-0">
-                    <RiAddLine slot="icon" className="w-4 h-4" />
+                  <M3eButton variant="tonal" size="small" onClick={onAddKey} className="shrink-0">
+                    <RiAddLine slot="icon" className="w-4 h-4" aria-hidden="true" />
                     Configure key
                   </M3eButton>
                 )}
               </div>
             ) : (
-              <div className="flex flex-col gap-2 min-h-[132px]">
-                {/* Reserved fixed-height status strip (0px CLS when loading or error toggles) */}
-                <div className="min-h-[24px] flex items-center justify-between gap-3">
-                  {loadingModels ? (
-                    <p className="text-xs text-text-muted">
-                      Checking live {getProviderName(selectedProvider)} model availability...
-                    </p>
-                  ) : modelFetchError ? (
-                    <div className="flex items-center justify-between gap-3 w-full text-xs text-risk">
-                      <span className="truncate">{modelFetchError}</span>
-                      {onAddKey && (
-                        <button
-                          type="button"
-                          onClick={onAddKey}
-                          className="text-xs font-bold text-primary hover:underline shrink-0"
-                        >
-                          Re-verify key
-                        </button>
-                      )}
-                    </div>
-                  ) : (
-                    <span className="text-xs text-text-muted">
-                      {availableModelsForProvider.length} verified model
-                      {availableModelsForProvider.length === 1 ? "" : "s"} sorted by intelligence
-                    </span>
-                  )}
-                </div>
-
-                {/* Model dropdown sorted highest intelligence first */}
-                <div className="flex flex-col gap-1.5">
-                  <div className="flex items-center justify-between max-w-xl h-8">
-                    <label
-                      htmlFor="model-select"
-                      className="text-[11px] font-bold uppercase tracking-wider text-text-muted"
-                    >
-                      Preferred Model (Ranked by Intelligence)
+              <div className="grid grid-cols-1 lg:grid-cols-[1.35fr_1fr] gap-4 items-stretch">
+                {/* Left card: Live model selector */}
+                <div className="p-5 rounded-2xl bg-surface-container border border-outline-variant/40 flex flex-col justify-between gap-3 min-h-[148px]">
+                  <div className="flex items-center justify-between gap-3">
+                    <label htmlFor="model-select" className="text-xs font-medium text-text-muted">
+                      Preferred model
                     </label>
                     <M3eButton
-                      variant="text"
+                      variant="tonal"
                       size="extra-small"
                       onClick={() => void fetchProviderModels(selectedProvider, true)}
                       disabled={loadingModels}
-                      className="h-8 min-w-[128px]"
+                      className="min-w-[132px]"
                       title="Ping all available models to verify working ones"
                     >
                       {loadingModels ? (
                         <Md3LoadingIndicator slot="icon" size="xs" className="text-primary" />
                       ) : (
-                        <RiRefreshLine slot="icon" className="w-3.5 h-3.5" />
+                        <RiRefreshLine slot="icon" className="w-3.5 h-3.5" aria-hidden="true" />
                       )}
-                      <span>{loadingModels ? "Refreshing..." : "Ping & Refresh"}</span>
+                      <span>{loadingModels ? "Refreshing" : "Ping & Refresh"}</span>
                     </M3eButton>
                   </div>
 
-                  <div className="relative max-w-xl min-h-[48px]">
+                  <div className="min-h-[48px]">
                     <M3Select
                       id="model-select"
                       value={modelId}
@@ -656,15 +602,15 @@ export function ModelSelection({
                       }
                       placeholder={
                         loadingModels
-                          ? "Pinging models..."
+                          ? "Verifying models..."
                           : availableModelsForProvider.length === 0
                           ? "No verified working models"
-                          : "Choose a verified model"
+                          : "Select a verified model"
                       }
                       leadingIcon={RiCpuLine}
                       options={availableModelsForProvider.map((m) => {
                         const ctx = formatContextWindow(m.context_window);
-                        const lat = typeof m.latency_ms === "number" ? `${m.latency_ms}ms` : null;
+                        const lat = typeof m.latency_ms === "number" ? `${m.latency_ms} ms` : null;
                         const descParts = [
                           m.intelligence_tier || null,
                           m.name !== m.id ? m.id : null,
@@ -674,37 +620,76 @@ export function ModelSelection({
                         return {
                           value: m.id,
                           label: m.name || m.id,
-                          description: descParts.length > 0 ? descParts.join(" • ") : undefined,
+                          description: descParts.length > 0 ? descParts.join(" · ") : undefined,
                         };
                       })}
                     />
                   </div>
+
+                  {/* Reserved status readout (zero CLS) */}
+                  <div className="min-h-[20px] flex items-center justify-between gap-2 text-xs">
+                    {loadingModels ? (
+                      <span className="text-text-muted">
+                        Testing {getProviderName(selectedProvider)} models and sorting by capability
+                      </span>
+                    ) : modelFetchError ? (
+                      <div className="flex items-center justify-between gap-2 w-full text-risk">
+                        <span className="truncate">{modelFetchError}</span>
+                        {onAddKey && (
+                          <button
+                            type="button"
+                            onClick={onAddKey}
+                            className="font-medium text-primary hover:underline shrink-0"
+                          >
+                            Re-verify
+                          </button>
+                        )}
+                      </div>
+                    ) : (
+                      <span className="text-text-muted tabular-nums">
+                        {availableModelsForProvider.length} verified{" "}
+                        {availableModelsForProvider.length === 1 ? "model" : "models"} sorted by intelligence
+                      </span>
+                    )}
+                  </div>
                 </div>
 
-                {/* Reserved metadata strip (zero vertical shift when model resolves) */}
-                <div className="flex flex-wrap items-center gap-2 pt-1 text-xs min-h-[30px]">
-                  {(activeModel || modelId) && (
-                    <>
-                      <span className="px-2.5 py-0.5 rounded-full bg-surface-container-highest border border-outline-variant/40 font-mono text-[11px] text-text">
-                        {activeModel?.id || modelId}
+                {/* Right card: Quiet instrument readout for active model */}
+                <div className="p-5 rounded-2xl bg-surface-container border border-outline-variant/40 flex flex-col justify-between gap-3 min-h-[148px]">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-medium text-text-muted">Active model details</span>
+                    {activeModel?.intelligence_tier && (
+                      <span className="px-2 py-0.5 rounded-md bg-surface-container-high text-text text-[11px] font-medium border border-outline-variant/40">
+                        {activeModel.intelligence_tier}
                       </span>
-                      {activeModel?.intelligence_tier && (
-                        <span className="px-2.5 py-0.5 rounded-full bg-tertiary-container text-on-tertiary-container text-[11px] font-semibold">
-                          {activeModel.intelligence_tier}
-                        </span>
-                      )}
-                      {activeModel?.context_window && (
-                        <span className="px-2.5 py-0.5 rounded-full bg-primary/10 border border-primary/20 text-[11px] font-semibold text-primary">
-                          {formatContextWindow(activeModel.context_window)}
-                        </span>
-                      )}
-                      {typeof activeModel?.latency_ms === "number" && (
-                        <span className="px-2.5 py-0.5 rounded-full bg-success/10 border border-success/20 text-[11px] font-semibold text-success">
-                          {activeModel.latency_ms} ms
-                        </span>
-                      )}
-                    </>
-                  )}
+                    )}
+                  </div>
+
+                  <div className="flex flex-col gap-1 min-w-0">
+                    <span className="text-[15px] font-medium text-text truncate">
+                      {activeModel?.name || modelId || "None selected"}
+                    </span>
+                    <span className="text-xs font-mono text-text-muted truncate">
+                      {activeModel?.id || modelId || "—"}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-3 pt-2 border-t border-outline-variant/30 text-xs">
+                    <div className="flex flex-col gap-0.5">
+                      <span className="text-text-muted">Context</span>
+                      <span className="font-mono tabular-nums text-text">
+                        {formatContextWindow(activeModel?.context_window) || "—"}
+                      </span>
+                    </div>
+                    <div className="flex flex-col gap-0.5">
+                      <span className="text-text-muted">Probe latency</span>
+                      <span className="font-mono tabular-nums text-text">
+                        {typeof activeModel?.latency_ms === "number"
+                          ? `${activeModel.latency_ms} ms`
+                          : "—"}
+                      </span>
+                    </div>
+                  </div>
                 </div>
               </div>
             )}
