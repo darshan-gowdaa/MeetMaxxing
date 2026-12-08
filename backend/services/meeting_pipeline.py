@@ -15,7 +15,7 @@ from ..core.database import ensure_meeting_record, get_supabase_admin
 from ..core.redis_client import get_full_transcript
 from ..core.utils import generate_meeting_title, is_valid_uuid
 from ..memory.embeddings import chunk_transcript, embed_batch
-from ..memory.qdrant_client import upsert_memories
+from ..memory.qdrant_client import delete_meeting_memories, upsert_memories
 from ..memory.schemas import MemoryPoint, MemoryType
 from ..services.guardrails import validate_summary_output
 from ..services.transcript import persist_transcript_to_db
@@ -262,8 +262,12 @@ async def run_end_pipeline(
 
                 final_title = ai_title if ai_title else fallback_default_title
 
-            # Force status to completed so the UI always displays the summary
-            final_status = "completed"
+            has_error = bool(summary.get("error"))
+            final_status = (
+                "no_transcript"
+                if not utterances
+                else ("failed" if has_error else "completed")
+            )
 
             # Compute max union of participants
             all_participants = set(attendees or [])
@@ -340,6 +344,16 @@ async def run_end_pipeline(
                             "status": "open",
                         }
                     )
+                # Clear prior action items so /reprocess stays idempotent
+                await asyncio.to_thread(
+                    lambda: (
+                        supabase.table("action_items")
+                        .delete()
+                        .eq("meeting_id", target_id)
+                        .eq("org_id", org_id)
+                        .execute()
+                    )
+                )
                 if action_items_to_insert:
                     await asyncio.to_thread(
                         lambda: (
@@ -399,6 +413,14 @@ async def run_end_pipeline(
                         speaker_name=dec.get("decided_by", ""),
                         priority=2 if dec.get("confidence") == "high" else 1,
                     )
+                )
+
+            # Clear prior Qdrant memories for this meeting so /reprocess does not duplicate points
+            try:
+                await delete_meeting_memories(canonical_meeting_id, org_id)
+            except Exception as del_err:
+                logger.warning(
+                    f"Failed clearing prior Qdrant memories for {canonical_meeting_id}: {del_err}"
                 )
 
             if memory_points:
@@ -592,7 +614,7 @@ async def run_end_pipeline(
                         supabase.table("meetings")
                         .update(
                             {
-                                "status": "completed",
+                                "status": "failed",
                                 "summary": "An error occurred while generating the meeting summary. Please try again later.",
                             }
                         )

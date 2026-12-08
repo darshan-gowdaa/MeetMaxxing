@@ -3,12 +3,21 @@ Transcript ingestion service — normalizes extension caption data
 into a consistent speaker-tagged, timestamped format.
 """
 
+import time
 import uuid
 from datetime import UTC, datetime
 
-from ..core.database import get_supabase_admin
-from ..core.redis_client import append_transcript_chunk
+from ..core.database import get_meeting_record, get_supabase_admin
+from ..core.redis_client import (
+    append_transcript_chunk,
+    get_full_transcript,
+    is_memory_fallback,
+)
 from ..core.utils import generate_meeting_title, is_valid_uuid
+
+_CHECKPOINT_INTERVAL_SECONDS = 20.0
+_CHECKPOINT_CHUNK_STRIDE = 5
+_last_checkpoint: dict[str, tuple[float, int]] = {}
 
 
 def _safe_int(val, default: int = 0) -> int:
@@ -52,6 +61,14 @@ async def ingest_chunk(
         chunk["source"] = "dom"
         await append_transcript_chunk(chunk["meeting_id"], chunk, org_id=org_id)
 
+        if is_memory_fallback():
+            try:
+                await checkpoint_transcript_to_db(
+                    chunk["meeting_id"], org_id=org_id, force=False
+                )
+            except Exception:
+                pass
+
         if on_ai_chunk_ready:
             import asyncio
 
@@ -61,6 +78,57 @@ async def ingest_chunk(
                 on_ai_chunk_ready(chunk)
 
     return chunk
+
+
+async def checkpoint_transcript_to_db(
+    meeting_id: str, org_id: str | None = None, force: bool = False
+) -> bool:
+    """Periodically persist in-flight MemoryRedis transcripts to Supabase so single-worker restarts don't drop live text."""
+    import asyncio
+
+    if not meeting_id:
+        return False
+
+    now = time.monotonic()
+    key = f"{org_id or ''}:{meeting_id}"
+    last_ts, last_count = _last_checkpoint.get(key, (0.0, 0))
+    if (
+        not force
+        and (now - last_ts) < _CHECKPOINT_INTERVAL_SECONDS
+        and (last_count % _CHECKPOINT_CHUNK_STRIDE) != (_CHECKPOINT_CHUNK_STRIDE - 1)
+    ):
+        _last_checkpoint[key] = (last_ts, last_count + 1)
+        return False
+
+    utterances = await get_full_transcript(meeting_id, org_id=org_id)
+    if not utterances:
+        return False
+
+    supabase = get_supabase_admin()
+    target_uuid = meeting_id
+    if not is_valid_uuid(meeting_id):
+        record = await asyncio.to_thread(
+            lambda: get_meeting_record(supabase, meeting_id, org_id)
+        )
+        if record and record.get("id"):
+            target_uuid = record["id"]
+        else:
+            return False
+
+    def _update():
+        q = (
+            supabase.table("meetings")
+            .update({"transcript_data": utterances})
+            .eq("id", target_uuid)
+            .eq("status", "active")
+        )
+        if org_id:
+            q = q.eq("org_id", org_id)
+        return q.execute()
+
+    await asyncio.to_thread(_update)
+    _last_checkpoint[key] = (now, 0)
+    return True
 
 
 async def persist_transcript_to_db(

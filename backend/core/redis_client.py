@@ -17,6 +17,11 @@ TRANSCRIPT_TTL = 60 * 60 * 8  # 8 hours
 _FALLBACK_RETRY_SECONDS = 30
 
 
+def is_memory_fallback() -> bool:
+    """Return True when transcript storage currently relies on in-process MemoryRedis."""
+    return bool(_is_fallback or settings.REDIS_URL in ["memory", "local", ""])
+
+
 class MemoryRedis:
     """In-process fallback when Redis is unavailable."""
 

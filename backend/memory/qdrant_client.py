@@ -10,6 +10,7 @@ Collection: meetmaxxing_memories
 import asyncio
 import collections
 import hashlib
+import time
 import warnings
 
 warnings.filterwarnings("ignore", category=UserWarning)
@@ -23,18 +24,27 @@ from .schemas import MemoryFilter, MemoryPoint, MemoryResult
 _client: AsyncQdrantClient | None = None
 _collection_ensured = False
 _client_loop: asyncio.AbstractEventLoop | None = None
+_is_fallback: bool = False
+_fallback_since: float = 0.0
+_FALLBACK_RETRY_SECONDS = 30
 
 
 async def get_qdrant() -> AsyncQdrantClient:
-    global _client, _collection_ensured, _client_loop
+    global _client, _collection_ensured, _client_loop, _is_fallback, _fallback_since
     loop = asyncio.get_running_loop()
-    if _client is None or _client_loop is not loop:
+    retry_remote = (
+        _is_fallback
+        and settings.QDRANT_URL not in [":memory:", "memory", "local"]
+        and (time.time() - _fallback_since) >= _FALLBACK_RETRY_SECONDS
+    )
+    if _client is None or _client_loop is not loop or retry_remote:
         # Async clients are bound to the event loop that created them. When the
         # loop changes (per-test event loops, or a worker thread's own
         # loop), recreate the client instead of reusing a loop-bound one — which
         # would otherwise raise "Event loop is closed".
         _client = None
         _collection_ensured = False
+        _is_fallback = False
         _client_loop = loop
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", UserWarning)
@@ -58,20 +68,24 @@ async def get_qdrant() -> AsyncQdrantClient:
         try:
             await _ensure_collection_internal(_client)
             _collection_ensured = True
+            _is_fallback = False
         except Exception as e:
             if settings.QDRANT_URL not in [":memory:", "memory"]:
                 from loguru import logger
 
                 logger.warning(
-                    "[Qdrant] Remote Qdrant at {} failed ({}); falling back to in-memory store.",
+                    "[Qdrant] Remote Qdrant at {} failed ({}); falling back to in-memory store for {}s.",
                     settings.QDRANT_URL,
                     e,
+                    _FALLBACK_RETRY_SECONDS,
                 )
                 _client = AsyncQdrantClient(
                     location=":memory:", check_compatibility=False
                 )
                 await _ensure_collection_internal(_client)
                 _collection_ensured = True
+                _is_fallback = True
+                _fallback_since = time.time()
             else:
                 _collection_ensured = False
                 raise

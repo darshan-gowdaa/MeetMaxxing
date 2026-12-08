@@ -19,7 +19,9 @@ from ..core.database import (
     get_supabase_admin,
     require_scoped_meeting,
 )
+from ..core.redis_client import is_memory_fallback
 from ..services.transcript import (
+    checkpoint_transcript_to_db,
     create_meeting_record,
     get_active_meeting,
     ingest_chunk,
@@ -405,3 +407,10 @@ async def transcript_websocket(websocket: WebSocket, meeting_id: str):
         _active_connections.get(meeting_id, set()).discard(websocket)
         if not _active_connections.get(meeting_id):
             _active_connections.pop(meeting_id, None)
+        if is_memory_fallback():
+            try:
+                await checkpoint_transcript_to_db(
+                    meeting_id, org_id=user.get("org_id"), force=True
+                )
+            except Exception:
+                pass

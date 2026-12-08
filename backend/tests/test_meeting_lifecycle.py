@@ -24,14 +24,18 @@ class LifecycleMockTable:
         self._action = "select"
         return self
 
-    def insert(self, data: dict):
+    def insert(self, data):
         self._action = "insert"
-        self._payload = dict(data)
+        self._payload = list(data) if isinstance(data, list) else dict(data)
         return self
 
     def update(self, data: dict):
         self._action = "update"
         self._payload = dict(data)
+        return self
+
+    def delete(self):
+        self._action = "delete"
         return self
 
     def eq(self, col: str, val):
@@ -64,8 +68,17 @@ class LifecycleMockTable:
                 self.count = len(data)
 
         if self._action == "insert":
-            rows.append(self._payload)
-            return Result([dict(self._payload)])
+            to_insert = (
+                self._payload if isinstance(self._payload, list) else [self._payload]
+            )
+            inserted = [dict(item) for item in to_insert]
+            rows.extend(inserted)
+            return Result(inserted)
+
+        if self._action == "delete":
+            deleted = [dict(r) for r in rows if matches(r)]
+            self.store[self.name] = [r for r in rows if not matches(r)]
+            return Result(deleted)
 
         if self._action == "update":
             updated = []
@@ -227,3 +240,252 @@ async def test_redis_utterance_id_replaces_revision_in_place():
     stored = await get_full_transcript(m_id, org_id="org-utt")
     assert len(stored) == 1
     assert stored[0]["text"] == "We are going to ship it now"
+
+
+@pytest.mark.asyncio
+async def test_run_end_pipeline_reprocess_idempotent_and_status_preservation(
+    monkeypatch,
+):
+    from types import SimpleNamespace
+    from backend.services import meeting_pipeline
+
+    m_uuid = "cccccccc-1111-2222-3333-444444444444"
+    store = {
+        "meetings": [
+            {
+                "id": m_uuid,
+                "org_id": "org-1",
+                "user_id": "user-1",
+                "title": "Meet - reproc-test",
+                "status": "processing",
+                "transcript_data": [
+                    {
+                        "speaker": "Alice",
+                        "text": "Let us ship the release cleanly today with full test coverage.",
+                        "timestamp_ms": 1000,
+                    },
+                    {
+                        "speaker": "Bob",
+                        "text": "Agreed, I will run the migration script right after review.",
+                        "timestamp_ms": 2000,
+                    },
+                ],
+            }
+        ],
+        "action_items": [
+            {
+                "id": "stale-ai-1",
+                "meeting_id": m_uuid,
+                "org_id": "org-1",
+                "description": "Old action item from prior run",
+            }
+        ],
+        "users": [],
+    }
+    db = LifecycleMockSupabase(store)
+
+    monkeypatch.setattr(meeting_pipeline, "get_supabase_admin", lambda: db)
+    monkeypatch.setattr(
+        meeting_pipeline,
+        "ensure_meeting_record",
+        lambda *_a, **_kw: store["meetings"][0],
+    )
+    monkeypatch.setattr(
+        meeting_pipeline, "persist_transcript_to_db", lambda *a, **kw: _async_noop()
+    )
+
+    async def _async_noop(*_a, **_kw):
+        return None
+
+    async def _fake_get_full_transcript(*_a, **_kw):
+        return []
+
+    async def _fake_dispatch(trigger, payload):
+        return {
+            "summary": "Release plan aligned and migration assigned.",
+            "title": "Release Alignment Sync",
+            "decisions": [],
+            "action_items": [
+                {"text": "Run migration script", "owner": "Bob", "priority": "high"}
+            ],
+            "follow_up": {},
+        }
+
+    async def _fake_validate(summary, _raw):
+        return SimpleNamespace(cleaned_output=summary, score=0.95)
+
+    deleted_calls = []
+    upserted_batches = []
+
+    async def _fake_delete_memories(mid, oid):
+        deleted_calls.append((mid, oid))
+
+    async def _fake_upsert_memories(points):
+        upserted_batches.append(points)
+
+    async def _fake_embed_batch(texts):
+        return [[0.1] * 8 for _ in texts]
+
+    monkeypatch.setattr(
+        meeting_pipeline, "get_full_transcript", _fake_get_full_transcript
+    )
+    monkeypatch.setattr(meeting_pipeline, "dispatch", _fake_dispatch)
+    monkeypatch.setattr(meeting_pipeline, "validate_summary_output", _fake_validate)
+    monkeypatch.setattr(
+        meeting_pipeline, "delete_meeting_memories", _fake_delete_memories
+    )
+    monkeypatch.setattr(meeting_pipeline, "upsert_memories", _fake_upsert_memories)
+    monkeypatch.setattr(meeting_pipeline, "embed_batch", _fake_embed_batch)
+
+    await meeting_pipeline.run_end_pipeline(
+        meeting_id=m_uuid,
+        title="Meet - reproc-test",
+        attendees=[],
+        max_participants=2,
+        calendar_token=None,
+        org_id="org-1",
+        user_id="user-1",
+    )
+    await meeting_pipeline.run_end_pipeline(
+        meeting_id=m_uuid,
+        title="Meet - reproc-test",
+        attendees=[],
+        max_participants=2,
+        calendar_token=None,
+        org_id="org-1",
+        user_id="user-1",
+    )
+
+    # Prior stale action item + duplicate from first run must both be cleared
+    assert len(store["action_items"]) == 1
+    assert store["action_items"][0]["description"] == "Run migration script"
+    assert deleted_calls == [(m_uuid, "org-1"), (m_uuid, "org-1")]
+    assert len(upserted_batches) == 2
+    assert store["meetings"][0]["status"] == "completed"
+
+    # Empty transcript preserves "no_transcript"
+    store["meetings"][0]["transcript_data"] = []
+    await meeting_pipeline.run_end_pipeline(
+        meeting_id=m_uuid,
+        title="Meet - reproc-test",
+        attendees=[],
+        max_participants=1,
+        calendar_token=None,
+        org_id="org-1",
+        user_id="user-1",
+    )
+    assert store["meetings"][0]["status"] == "no_transcript"
+
+    # Exception in pipeline preserves "failed" instead of "completed"
+    async def _boom(*_a, **_kw):
+        raise RuntimeError("LLM unavailable")
+
+    store["meetings"][0]["transcript_data"] = [
+        {"speaker": "Alice", "text": "Testing error status"}
+    ]
+    monkeypatch.setattr(meeting_pipeline, "dispatch", _boom)
+    await meeting_pipeline.run_end_pipeline(
+        meeting_id=m_uuid,
+        title="Meet - reproc-test",
+        attendees=[],
+        max_participants=1,
+        calendar_token=None,
+        org_id="org-1",
+        user_id="user-1",
+    )
+    assert store["meetings"][0]["status"] == "failed"
+
+
+@pytest.mark.asyncio
+async def test_qdrant_fallback_recovers_after_cooldown(monkeypatch):
+    from backend.memory import qdrant_client
+
+    orig_url = qdrant_client.settings.QDRANT_URL
+    monkeypatch.setattr(
+        qdrant_client.settings, "QDRANT_URL", "https://qdrant.example.com"
+    )
+    qdrant_client._client = None
+    qdrant_client._collection_ensured = False
+    qdrant_client._is_fallback = False
+    qdrant_client._fallback_since = 0.0
+
+    created = []
+
+    class DummyQdrant:
+        def __init__(self, location=None, url=None, **_kw):
+            self.tag = "memory" if location == ":memory:" else "remote"
+            created.append(self.tag)
+
+    attempts = {"remote": 0}
+
+    async def _fake_ensure(client):
+        if client.tag == "remote" and attempts["remote"] == 0:
+            attempts["remote"] += 1
+            raise ConnectionError("Qdrant cold start")
+
+    monkeypatch.setattr(qdrant_client, "AsyncQdrantClient", DummyQdrant)
+    monkeypatch.setattr(qdrant_client, "_ensure_collection_internal", _fake_ensure)
+
+    # First call fails remote and enters :memory: fallback
+    c1 = await qdrant_client.get_qdrant()
+    assert c1.tag == "memory"
+    assert qdrant_client._is_fallback is True
+
+    # Within retry window -> stays in fallback without recreating remote
+    c2 = await qdrant_client.get_qdrant()
+    assert c2 is c1
+
+    # Past 30s retry window -> retries remote and recovers
+    qdrant_client._fallback_since -= qdrant_client._FALLBACK_RETRY_SECONDS + 1
+    c3 = await qdrant_client.get_qdrant()
+    assert c3.tag == "remote"
+    assert qdrant_client._is_fallback is False
+    assert created == ["remote", "memory", "remote"]
+    qdrant_client._client = None
+    qdrant_client._collection_ensured = False
+    qdrant_client._is_fallback = False
+    qdrant_client.settings.QDRANT_URL = orig_url
+
+
+@pytest.mark.asyncio
+async def test_memory_redis_checkpoints_active_transcript_to_db(monkeypatch):
+    from backend.core import redis_client
+    from backend.services import transcript
+
+    m_uuid = "dddddddd-1111-2222-3333-444444444444"
+    store = {
+        "meetings": [
+            {
+                "id": m_uuid,
+                "org_id": "org-cp",
+                "user_id": "user-cp",
+                "status": "active",
+                "transcript_data": None,
+            }
+        ]
+    }
+    db = LifecycleMockSupabase(store)
+    monkeypatch.setattr(transcript, "get_supabase_admin", lambda: db)
+    monkeypatch.setattr(transcript, "is_memory_fallback", lambda: True)
+    transcript._last_checkpoint.clear()
+    redis_client._memory_store.clear()
+
+    await transcript.ingest_chunk(
+        {"meeting_id": m_uuid, "speaker": "Alice", "text": "Checkpoint line 1"},
+        org_id="org-cp",
+    )
+    ok = await transcript.checkpoint_transcript_to_db(
+        m_uuid, org_id="org-cp", force=True
+    )
+    assert ok is True
+    assert len(store["meetings"][0]["transcript_data"]) == 1
+    assert store["meetings"][0]["transcript_data"][0]["text"] == "Checkpoint line 1"
+
+    # Once completed/refined, active-only checkpoint must not clobber transcript_data
+    store["meetings"][0]["status"] = "completed"
+    await transcript.ingest_chunk(
+        {"meeting_id": m_uuid, "speaker": "Alice", "text": "Late chunk after end"},
+        org_id="org-cp",
+    )
+    await transcript.checkpoint_transcript_to_db(m_uuid, org_id="org-cp", force=True)
+    assert len(store["meetings"][0]["transcript_data"]) == 1
