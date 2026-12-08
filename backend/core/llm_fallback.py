@@ -28,6 +28,23 @@ _NON_CHAT_TOKENS = (
     "tts",
     "guard",
     "safeguard",
+    "gpt-oss",
+    "safeguard",
+    "prompt-guard",
+    "compound",
+    "embed",
+    "moderation",
+    "image",
+    "vision-preview",
+)
+# Exclude compound & safeguard alongside legacy non-chat tokens without dropping general chat gpt-oss models.
+_NON_CHAT_TOKENS = (
+    "whisper",
+    "orpheus",
+    "tts",
+    "guard",
+    "safeguard",
+    "compound",
     "embed",
     "moderation",
     "image",
@@ -79,9 +96,9 @@ async def _discover_groq_models(http_client: httpx.AsyncClient, key: str) -> lis
         "openai/gpt-oss-120b",
         "openai/gpt-oss-20b",
         "llama-3.3-70b-versatile",
+        "qwen/qwen3-32b",
+        "meta-llama/llama-4-maverick-17b-128e-instruct",
         "llama-3.1-8b-instant",
-        "qwen/qwen3.8-27b",
-        "allam-2-7b",
     ]
     try:
         res = await http_client.get(
@@ -96,6 +113,7 @@ async def _discover_groq_models(http_client: httpx.AsyncClient, key: str) -> lis
                 for m in raw
                 if isinstance(m, dict)
                 and m.get("id")
+                and m.get("active") is not False
                 and not any(tok in m["id"].lower() for tok in _NON_CHAT_TOKENS)
             ]
             if active:
@@ -106,7 +124,11 @@ async def _discover_groq_models(http_client: httpx.AsyncClient, key: str) -> lis
                 return result
     except Exception as e:
         logger.debug("[LLM Fallback] Groq model discovery failed: {}", e)
-    return ["openai/gpt-oss-20b", "openai/gpt-oss-120b", "qwen/qwen3.8-27b"]
+    return [
+        "llama-3.3-70b-versatile",
+        "openai/gpt-oss-120b",
+        "llama-3.1-8b-instant",
+    ]
 
 
 async def _call_openai_compat_detailed(
@@ -123,11 +145,24 @@ async def _call_openai_compat_detailed(
     timeout: float = 8.0,
 ) -> tuple[str | None, int | None, str | None]:
     """Invoke any OpenAI-compatible chat completions endpoint."""
+    m_low = (model or "").lower()
+    use_completion_param = "api.groq.com" in url or m_low.startswith(
+        (
+            "o1",
+            "o3",
+            "o4",
+            "gpt-5",
+            "gpt-oss",
+            "qwen3",
+            "deepseek-r1",
+            "deepseek-reasoner",
+        )
+    )
     payload: dict[str, Any] = {
         "model": model,
         "messages": messages,
         "temperature": temperature,
-        "max_tokens": max_tokens,
+        ("max_completion_tokens" if use_completion_param else "max_tokens"): max_tokens,
     }
     if response_format_json:
         payload["response_format"] = {"type": "json_object"}
@@ -364,12 +399,59 @@ class GeminiFallbackProvider(FallbackProvider):
                         )
                     errors.append(f"Gemini ({g_model}): empty response")
                 except Exception as inner_e:
-                    err_desc = f"{type(inner_e).__name__}: {str(inner_e)[:150] or type(inner_e).__name__}"
+                    err_str = str(inner_e)
+                    err_desc = f"{type(inner_e).__name__}: {err_str[:150] or type(inner_e).__name__}"
+                    if (
+                        "location is not supported" in err_str.lower()
+                        or "failed_precondition" in err_str.lower()
+                    ):
+                        from ..services.api_keys_adapters import call_gemini_via_relay
+
+                        rest_body: dict[str, Any] = {
+                            "contents": [
+                                {"role": "user", "parts": [{"text": req.prompt}]}
+                            ],
+                            "generationConfig": {
+                                "temperature": req.temperature,
+                                "maxOutputTokens": req.max_tokens,
+                            },
+                        }
+                        if req.system_instruction:
+                            rest_body["systemInstruction"] = {
+                                "parts": [{"text": req.system_instruction}]
+                            }
+                        if req.response_format_json:
+                            rest_body["generationConfig"]["responseMimeType"] = (
+                                "application/json"
+                            )
+                        relay_res = await call_gemini_via_relay(
+                            f"models/{g_model}:generateContent",
+                            key,
+                            method="POST",
+                            json_body=rest_body,
+                            timeout=10.0,
+                            client=req.http_client,
+                        )
+                        if relay_res is not None and relay_res.status_code == 200:
+                            cands = relay_res.json().get("candidates", [])
+                            parts = (
+                                cands[0].get("content", {}).get("parts", [])
+                                if cands
+                                else []
+                            )
+                            if parts and parts[0].get("text"):
+                                rate_limiter.record_success(self.provider_id)
+                                return (
+                                    parts[0]["text"].strip(),
+                                    f"MeetMaxxing AI (Gemini - {g_model})",
+                                )
+                        errors.append(f"Gemini ({g_model}): location blocked")
+                        break
                     errors.append(f"Gemini ({g_model}): {err_desc}")
                     logger.warning(
                         "[LLM Fallback] Gemini ({}) failed: {}", g_model, err_desc
                     )
-                    if "429" in str(inner_e) or "RESOURCE_EXHAUSTED" in str(inner_e):
+                    if "429" in err_str or "RESOURCE_EXHAUSTED" in err_str:
                         rate_limiter.record_failure(self.provider_id, is_quota=True)
                         break
         except Exception as e:

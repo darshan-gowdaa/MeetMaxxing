@@ -5,6 +5,7 @@ Provider adapters, model caching, and HTTP error normalization for BYOK API Keys
 import asyncio
 import json
 import math
+import os
 import re
 import time
 from typing import Any
@@ -113,7 +114,7 @@ def _normalize_http_response(status_code: int, body_text: str) -> tuple[str, str
         return (
             "unavailable",
             "location_unsupported",
-            "Google Gemini API blocked the API server location (User location is not supported for the API use).",
+            "Google Gemini is unavailable from the server location. Verifying via backup route or browser.",
         )
     if status_code == 400:
         if any(
@@ -165,6 +166,14 @@ EXCLUDED_MODEL_PATTERNS = (
     "imagen",
     "rerank",
     "guard",
+    "safeguard",
+    "prompt-guard",
+    "compound",
+    "playai",
+    "speech",
+    "veo",
+    "lyria",
+    "robotics",
     "clip",
     "search",
     "similarity",
@@ -381,6 +390,52 @@ def rank_model_intelligence(
     return round(score, 2), tier
 
 
+def get_gemini_relay_url() -> str:
+    """Return optional US-region relay URL for bypassing regional Gemini blocks."""
+    explicit = os.getenv("GEMINI_RELAY_URL", "").strip()
+    if explicit:
+        return explicit
+    from ..core.config import settings
+
+    if settings.ENVIRONMENT.lower() in ("production", "prod"):
+        base = (
+            (settings.FRONTEND_URL or "https://meetmaxxing.vercel.app")
+            .strip()
+            .rstrip("/")
+        )
+        if base.startswith("https://"):
+            return f"{base}/api/gemini"
+        return "https://meetmaxxing.vercel.app/api/gemini"
+    return ""
+
+
+async def call_gemini_via_relay(
+    path: str,
+    key: str,
+    *,
+    method: str = "POST",
+    json_body: dict[str, Any] | None = None,
+    timeout: float = 10.0,
+    client: httpx.AsyncClient | None = None,
+) -> httpx.Response | None:
+    """Forward a Gemini v1beta REST call via the US-region Vercel relay when configured."""
+    relay_url = get_gemini_relay_url()
+    if not relay_url:
+        return None
+    payload = {"path": path.lstrip("/"), "method": method.upper(), "body": json_body}
+    headers = {"x-goog-api-key": key.strip(), "Content-Type": "application/json"}
+    try:
+        if client is not None:
+            return await client.post(
+                relay_url, headers=headers, json=payload, timeout=timeout
+            )
+        async with httpx.AsyncClient(timeout=timeout) as temp_client:
+            return await temp_client.post(relay_url, headers=headers, json=payload)
+    except Exception as exc:
+        logger.debug("[Gemini Relay] Relay request failed for {}: {}", path, exc)
+        return None
+
+
 def sort_and_enrich_models(models: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Attach intelligence score + tier and sort highest intelligence first."""
     enriched = []
@@ -418,8 +473,10 @@ class HttpProviderAdapter(ProviderAdapter):
     auth_header: str = "Bearer {}"
     validation_method: str = "GET"
     models_list_key: str = "data"
-    max_probe_candidates: int = 24
-    probe_concurrency: int = 6
+    max_probe_candidates: int = 16
+    probe_concurrency: int = 5
+    probe_timeout: float = 4.0
+    total_verify_timeout: float = 12.0
 
     def _request_headers(self, key: str) -> dict[str, str]:
         return (
@@ -521,32 +578,36 @@ class HttpProviderAdapter(ProviderAdapter):
             "model": model_id,
             "messages": [{"role": "user", "content": "hi"}],
         }
-        if re.match(r"^(o1|o3|o4|gpt-5)", model_id.lower()):
-            payload["max_completion_tokens"] = 1
+        if (
+            re.match(
+                r"^(o1|o3|o4|gpt-5|gpt-oss|qwen3|deepseek-r1|deepseek-reasoner)",
+                model_id.lower(),
+            )
+            or "thinking" in model_id.lower()
+        ):
+            payload["max_completion_tokens"] = 16
         else:
-            payload["max_tokens"] = 1
+            payload["max_tokens"] = 4
         return self.chat_url, self._request_headers(key), payload
 
     async def probe_model(
         self, client: httpx.AsyncClient, key: str, model_entry: dict[str, Any]
-    ) -> dict[str, Any] | None:
+    ) -> tuple[dict[str, Any] | None, str]:
         if not self.chat_url:
-            return model_entry
+            return model_entry, ""
         url, headers, payload = self._probe_request(key, model_entry["id"])
         t0 = time.perf_counter()
         try:
             r = await client.post(url, headers=headers, json=payload)
             latency_ms = round((time.perf_counter() - t0) * 1000)
             if r.status_code == 200:
-                return {**model_entry, "verified": True, "latency_ms": latency_ms}
-            if r.status_code == 429:
-                _status, err_code, _ = _normalize_http_response(r.status_code, r.text)
-                if err_code == "rate_limit_exceeded":
-                    return {**model_entry, "verified": True, "latency_ms": latency_ms}
-                return None
-            return None
+                return {**model_entry, "verified": True, "latency_ms": latency_ms}, ""
+            _status, err_code, _ = _normalize_http_response(r.status_code, r.text)
+            if r.status_code == 429 and err_code == "rate_limit_exceeded":
+                return {**model_entry, "verified": True, "latency_ms": latency_ms}, ""
+            return None, err_code
         except Exception:
-            return None
+            return None, "timeout"
 
     async def verify_models(
         self, key: str, models: list[dict[str, Any]]
@@ -555,19 +616,40 @@ class HttpProviderAdapter(ProviderAdapter):
             return models
         candidates = models[: self.max_probe_candidates]
         sem = asyncio.Semaphore(self.probe_concurrency)
-        async with httpx.AsyncClient(timeout=4.5) as client:
+        saw_location_block = False
+
+        async with httpx.AsyncClient(timeout=self.probe_timeout) as client:
 
             async def _run(entry: dict[str, Any]) -> dict[str, Any] | None:
+                nonlocal saw_location_block
                 async with sem:
-                    return await self.probe_model(client, key, entry)
+                    verified_entry, err_code = await self.probe_model(
+                        client, key, entry
+                    )
+                    if err_code == "location_unsupported":
+                        saw_location_block = True
+                    return verified_entry
 
-            results = await asyncio.gather(*(_run(m) for m in candidates))
-        working = [r for r in results if r is not None]
-        if any(r for r in working):
-            return working
-        # If every probe failed strictly due to rate-limiting or transient timeout, return unverified ranked list;
-        # if none succeeded because region is blocked, verify raises so frontend can surface clear reason.
+            tasks = [asyncio.create_task(_run(m)) for m in candidates]
+            done, pending = await asyncio.wait(tasks, timeout=self.total_verify_timeout)
+            for p in pending:
+                p.cancel()
+            results = []
+            for t in done:
+                if not t.cancelled() and t.exception() is None:
+                    res = t.result()
+                    if res is not None:
+                        results.append(res)
+        if results:
+            return sort_and_enrich_models(results)
+        if saw_location_block:
+            raise RuntimeError("LOCATION_UNSUPPORTED")
         return []
+
+    async def _fetch_models_response(
+        self, url: str, headers: dict[str, str], key: str
+    ) -> httpx.Response:
+        return await self._send_request(url, headers, method="GET", timeout=10.0)
 
     async def fetch_models(self, key: str, verify: bool = False) -> list[dict]:
         base_url = self.models_url or self.check_url
@@ -575,7 +657,7 @@ class HttpProviderAdapter(ProviderAdapter):
             return []
         url = self._request_url(base_url, key)
         headers = self._request_headers(key)
-        r = await self._send_request(url, headers, method="GET", timeout=10.0)
+        r = await self._fetch_models_response(url, headers, key)
         if r.status_code != 200:
             _, _, err_msg = _normalize_http_response(r.status_code, r.text)
             raise RuntimeError(
@@ -642,27 +724,95 @@ class GoogleAdapter(HttpProviderAdapter):
         "^AIza.*",
     )
     check_url = "https://generativelanguage.googleapis.com/v1beta/models"
-    chat_url = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={key}"
+    chat_url = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
     models_list_key = "models"
     pricing = "Free Tier"
+    max_probe_candidates = 12
+    probe_concurrency = 4
 
     def _request_headers(self, key: str) -> dict[str, str]:
-        return {}
+        return {"x-goog-api-key": key}
 
     def _request_url(self, base_url: str, key: str) -> str:
-        return f"{base_url}?key={key}"
+        return base_url
 
     def _probe_request(
         self, key: str, model_id: str
     ) -> tuple[str, dict[str, str], dict[str, Any]]:
         return (
-            f"https://generativelanguage.googleapis.com/v1beta/models/{model_id}:generateContent?key={key}",
-            {"Content-Type": "application/json"},
+            f"https://generativelanguage.googleapis.com/v1beta/models/{model_id}:generateContent",
+            {"Content-Type": "application/json", "x-goog-api-key": key},
             {
                 "contents": [{"role": "user", "parts": [{"text": "hi"}]}],
-                "generationConfig": {"maxOutputTokens": 1},
+                "generationConfig": {"maxOutputTokens": 4},
             },
         )
+
+    async def validate(self, key: str) -> ValidationResult:
+        t0 = time.perf_counter()
+        result = await super().validate(key)
+        if result.error_code == "location_unsupported":
+            relay_res = await call_gemini_via_relay(
+                "models", key, method="GET", timeout=8.0
+            )
+            if relay_res is not None:
+                status, err_code, err_msg = _normalize_http_response(
+                    relay_res.status_code, relay_res.text
+                )
+                latency_ms = round((time.perf_counter() - t0) * 1000)
+                return ValidationResult(
+                    status, err_msg, error_code=err_code, latency_ms=latency_ms
+                )
+        return result
+
+    async def _fetch_models_response(
+        self, url: str, headers: dict[str, str], key: str
+    ) -> httpx.Response:
+        r = await super()._fetch_models_response(url, headers, key)
+        if r.status_code != 200:
+            _, err_code, _ = _normalize_http_response(r.status_code, r.text)
+            if err_code == "location_unsupported":
+                relay_res = await call_gemini_via_relay(
+                    "models", key, method="GET", timeout=10.0
+                )
+                if relay_res is not None:
+                    return relay_res
+        return r
+
+    async def probe_model(
+        self, client: httpx.AsyncClient, key: str, model_entry: dict[str, Any]
+    ) -> tuple[dict[str, Any] | None, str]:
+        verified_entry, err_code = await super().probe_model(client, key, model_entry)
+        if err_code == "location_unsupported":
+            _, _, payload = self._probe_request(key, model_entry["id"])
+            t0 = time.perf_counter()
+            relay_res = await call_gemini_via_relay(
+                f"models/{model_entry['id']}:generateContent",
+                key,
+                method="POST",
+                json_body=payload,
+                timeout=self.probe_timeout,
+                client=client,
+            )
+            if relay_res is not None:
+                latency_ms = round((time.perf_counter() - t0) * 1000)
+                if relay_res.status_code == 200:
+                    return {
+                        **model_entry,
+                        "verified": True,
+                        "latency_ms": latency_ms,
+                    }, ""
+                _, relay_err, _ = _normalize_http_response(
+                    relay_res.status_code, relay_res.text
+                )
+                if relay_res.status_code == 429 and relay_err == "rate_limit_exceeded":
+                    return {
+                        **model_entry,
+                        "verified": True,
+                        "latency_ms": latency_ms,
+                    }, ""
+                return None, relay_err
+        return verified_entry, err_code
 
     def _parse_model_item(self, item: Any) -> dict[str, Any] | None:
         raw_name = item.get("name", "") if isinstance(item, dict) else str(item)
@@ -721,6 +871,28 @@ class GroqAdapter(HttpProviderAdapter):
     models_url = "https://api.groq.com/openai/v1/models"
     chat_url = "https://api.groq.com/openai/v1/chat/completions"
     pricing = "Free Tier"
+    max_probe_candidates = 10
+    probe_concurrency = 4
+    probe_timeout = 3.5
+    total_verify_timeout = 9.0
+
+    def _parse_model_item(self, item: Any) -> dict[str, Any] | None:
+        if isinstance(item, dict) and item.get("active") is False:
+            return None
+        return super()._parse_model_item(item)
+
+    def _probe_request(
+        self, key: str, model_id: str
+    ) -> tuple[str, dict[str, str], dict[str, Any]]:
+        return (
+            self.chat_url,
+            self._request_headers(key),
+            {
+                "model": model_id,
+                "messages": [{"role": "user", "content": "hi"}],
+                "max_completion_tokens": 16,
+            },
+        )
 
 
 class PerplexityAdapter(HttpProviderAdapter):

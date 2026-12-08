@@ -160,9 +160,13 @@ class ApiKeyManager:
             else:
                 models = await provider.fetch_models(secret)
             models = sort_and_enrich_models(models)
-            set_cached_models(cache_key, models)
-            if verify and models and user_id:
-                _BROWSER_VERIFIED_MODELS[(user_id, provider_id)] = models
+            if models:
+                set_cached_models(cache_key, models)
+                if verify and user_id:
+                    _BROWSER_VERIFIED_MODELS[(user_id, provider_id)] = models
+                return models
+            if user_id and (user_id, provider_id) in _BROWSER_VERIFIED_MODELS:
+                return _BROWSER_VERIFIED_MODELS[(user_id, provider_id)]
             return models
         except Exception as exc:
             if user_id and (user_id, provider_id) in _BROWSER_VERIFIED_MODELS:
@@ -170,6 +174,11 @@ class ApiKeyManager:
             logger.error(
                 "[BYOK] Error fetching models for provider {}: {}", provider_id, exc
             )
+            if "LOCATION_UNSUPPORTED" in str(exc):
+                raise HTTPException(
+                    503,
+                    "This provider is unavailable from our server location. Verifying via backup route or browser.",
+                )
             raise HTTPException(
                 502,
                 "Could not load models from this provider right now. Check your key or try again.",

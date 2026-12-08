@@ -796,3 +796,131 @@ async def test_models_intelligence_sort_and_live_verify(monkeypatch):
     assert ids[0] == "o3"
     assert ids.index("gpt-4o") < ids.index("gpt-4o-mini")
     assert all(m.get("verified") is True and "intelligence_tier" in m for m in models)
+
+
+@pytest.mark.asyncio
+async def test_groq_filters_compound_safeguard_and_uses_max_completion_tokens(
+    monkeypatch,
+):
+    """GroqAdapter skips inactive/compound/safeguard/whisper/tts and uses max_completion_tokens."""
+    probed_payloads = []
+
+    async def mock_get(self, url, headers=None):
+        return httpx.Response(
+            status_code=200,
+            json={
+                "data": [
+                    {"id": "groq/compound", "active": True, "context_window": 131072},
+                    {
+                        "id": "openai/gpt-oss-safeguard-20b",
+                        "active": True,
+                        "context_window": 131072,
+                    },
+                    {"id": "whisper-large-v3-turbo", "active": True},
+                    {"id": "canopylabs/orpheus-v1-english", "active": True},
+                    {"id": "old-decommissioned", "active": False},
+                    {"id": "qwen/qwen3-32b", "active": True, "context_window": 131072},
+                    {
+                        "id": "llama-3.3-70b-versatile",
+                        "active": True,
+                        "context_window": 128000,
+                    },
+                ]
+            },
+            request=httpx.Request("GET", url),
+        )
+
+    async def mock_post(self, url, headers=None, json=None):
+        probed_payloads.append(json)
+        return httpx.Response(
+            status_code=200,
+            json={"choices": [{"message": {"content": "ok"}}]},
+            request=httpx.Request("POST", url),
+        )
+
+    monkeypatch.setattr(httpx.AsyncClient, "get", mock_get)
+    monkeypatch.setattr(httpx.AsyncClient, "post", mock_post)
+
+    res = client.post(
+        "/api-keys/models?verify=true",
+        json={"provider_id": "groq", "api_key": "gsk_test_groq_key"},
+    )
+    assert res.status_code == 200
+    ids = [m["id"] for m in res.json()["models"]]
+    assert "groq/compound" not in ids
+    assert "openai/gpt-oss-safeguard-20b" not in ids
+    assert "whisper-large-v3-turbo" not in ids
+    assert "canopylabs/orpheus-v1-english" not in ids
+    assert "old-decommissioned" not in ids
+    assert "llama-3.3-70b-versatile" in ids
+    assert "qwen/qwen3-32b" in ids
+    assert probed_payloads and all(
+        "max_completion_tokens" in p and "max_tokens" not in p for p in probed_payloads
+    )
+
+
+@pytest.mark.asyncio
+async def test_gemini_location_block_falls_back_via_relay(monkeypatch):
+    """When GEMINI_RELAY_URL is configured, location_unsupported transparently succeeds via relay."""
+    monkeypatch.setenv("GEMINI_RELAY_URL", "https://meetmaxxing.vercel.app/api/gemini")
+
+    async def mock_get(self, url, headers=None):
+        return httpx.Response(
+            status_code=400,
+            json={
+                "error": {
+                    "code": 400,
+                    "message": "User location is not supported for the API use.",
+                    "status": "FAILED_PRECONDITION",
+                }
+            },
+            request=httpx.Request("GET", url),
+        )
+
+    async def mock_post(self, url, headers=None, json=None, timeout=None):
+        assert url == "https://meetmaxxing.vercel.app/api/gemini"
+        path = (json or {}).get("path", "")
+        if path == "models":
+            return httpx.Response(
+                status_code=200,
+                json={
+                    "models": [
+                        {
+                            "name": "models/gemini-2.5-flash",
+                            "displayName": "Gemini 2.5 Flash",
+                            "supportedGenerationMethods": ["generateContent"],
+                            "inputTokenLimit": 1000000,
+                        }
+                    ]
+                },
+                request=httpx.Request("POST", url),
+            )
+        return httpx.Response(
+            status_code=400,
+            json={
+                "error": {
+                    "code": 400,
+                    "message": "User location is not supported for the API use.",
+                }
+            },
+            request=httpx.Request("POST", url),
+        )
+
+    monkeypatch.setattr(httpx.AsyncClient, "get", mock_get)
+    monkeypatch.setattr(httpx.AsyncClient, "post", mock_post)
+
+    res = client.post(
+        "/api-keys/test",
+        json={"provider_id": "google", "api_key": "AIzaSy-relay-test-key"},
+    )
+    assert res.status_code == 200
+    data = res.json()
+    assert data["valid"] is True
+    assert data["status"] == "valid"
+
+    models_res = client.post(
+        "/api-keys/models?verify=false",
+        json={"provider_id": "google", "api_key": "AIzaSy-relay-test-key"},
+    )
+    assert models_res.status_code == 200
+    assert [m["id"] for m in models_res.json()["models"]] == ["gemini-2.5-flash"]

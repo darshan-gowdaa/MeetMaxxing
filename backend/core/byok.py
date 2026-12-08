@@ -328,7 +328,7 @@ class AnthropicByokClient(ByokClientStrategy):
 
 
 class GoogleByokClient(ByokClientStrategy):
-    """Strategy for Google Gemini SDK with REST fallback."""
+    """Strategy for Google Gemini SDK with REST and US-relay fallback."""
 
     async def generate(
         self,
@@ -341,12 +341,18 @@ class GoogleByokClient(ByokClientStrategy):
         max_tokens: int,
         response_format_json: bool,
     ) -> str | None:
+        from ..services.api_keys_adapters import (
+            _normalize_http_response,
+            call_gemini_via_relay,
+        )
+
         selected_model = model or "gemini-2.5-flash"
+        clean_key = api_key.strip()
         try:
             from google import genai
             from google.genai import types as genai_types
 
-            client = genai.Client(api_key=api_key.strip())
+            client = genai.Client(api_key=clean_key)
             cfg: dict[str, Any] = {
                 "temperature": temperature,
                 "max_output_tokens": max_tokens,
@@ -367,16 +373,47 @@ class GoogleByokClient(ByokClientStrategy):
             if resp and resp.text:
                 return resp.text.strip()
         except Exception as ge:
-            logger.warning("[BYOK Gemini SDK] failed: {}, trying rest", ge)
+            logger.warning("[BYOK Gemini SDK] failed: {}, trying REST", ge)
+            rest_body: dict[str, Any] = {
+                "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+                "generationConfig": {
+                    "temperature": temperature,
+                    "maxOutputTokens": max_tokens,
+                },
+            }
+            if system_instruction:
+                rest_body["systemInstruction"] = {
+                    "parts": [{"text": system_instruction}]
+                }
+            if response_format_json:
+                rest_body["generationConfig"]["responseMimeType"] = "application/json"
+
             rest_url = (
                 f"https://generativelanguage.googleapis.com/v1beta/models/"
-                f"{selected_model}:generateContent?key={api_key.strip()}"
+                f"{selected_model}:generateContent"
             )
             r_res = await http_client.post(
                 rest_url,
-                json={"contents": [{"parts": [{"text": prompt}]}]},
+                headers={
+                    "x-goog-api-key": clean_key,
+                    "Content-Type": "application/json",
+                },
+                json=rest_body,
                 timeout=10.0,
             )
+            if r_res.status_code != 200:
+                _, err_code, _ = _normalize_http_response(r_res.status_code, r_res.text)
+                if err_code == "location_unsupported":
+                    relay_res = await call_gemini_via_relay(
+                        f"models/{selected_model}:generateContent",
+                        clean_key,
+                        method="POST",
+                        json_body=rest_body,
+                        timeout=12.0,
+                        client=http_client,
+                    )
+                    if relay_res is not None:
+                        r_res = relay_res
             if r_res.status_code == 200:
                 candidates = r_res.json().get("candidates", [])
                 if candidates:
@@ -395,7 +432,7 @@ BYOK_CLIENTS: dict[str, ByokClientStrategy] = {
     ),
     "groq": OpenAICompatByokClient(
         url="https://api.groq.com/openai/v1/chat/completions",
-        default_model="llama-3.1-70b-versatile",
+        default_model="llama-3.3-70b-versatile",
         provider_tag="groq-byok",
     ),
     "openrouter": OpenAICompatByokClient(
