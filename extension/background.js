@@ -26,12 +26,14 @@ const STORAGE_CLEAR_KEYS = [
   "transcript",
   "meetingDetected",
   "meetingStartTime",
+  "meetingTitle",
   "ccUnavailable",
   "tabAudioActive",
   "tabAudioPending",
 ];
 const MEET_CODE_TTL_MS = 12 * 60 * 60 * 1000;
 let tabAudioActive = false;
+let isExplicitAuthClearing = false;
 
 // ─── Auth state machine ─────────────────────────────────────────────────────
 // The background worker is the single source of truth for auth. Content scripts
@@ -122,11 +124,76 @@ async function setAuthState(nextState) {
   ext.broadcast({ type: "AUTH_STATE_CHANGED", state: nextState });
 }
 
-async function clearAuth() {
-  activeAuthToken = "";
-  activeRefreshToken = "";
-  await ext.storage.remove(["authToken", "authRefreshToken"]);
+async function clearAuth(nextState = "expired") {
+  isExplicitAuthClearing = true;
+  try {
+    activeAuthToken = "";
+    activeRefreshToken = "";
+    activeAuthSub = "";
+    await ext.storage.remove(["authToken", "authRefreshToken"]);
+    await setAuthState(nextState);
+  } finally {
+    isExplicitAuthClearing = false;
+  }
+}
+
+async function resetSessionMeetingData(broadcastEnd = true) {
+  if (ws) { try { ws.close(); } catch (e) {} ws = null; }
+  activeMeetingId = null;
+  activeMeetTabId = null;
+  activeMeetCode = "";
+  activeMeetingMaxParticipants = 1;
+  wsReconnectAttempts = 0;
+  cachedTranscript = [];
+  await stopTabAudioCapture();
+  if (transcriptFlushTimer) { clearTimeout(transcriptFlushTimer); transcriptFlushTimer = null; }
+  await ext.storage.remove([...STORAGE_CLEAR_KEYS, "meetCodeMap", "pendingEndMeetings"]);
+  if (broadcastEnd) ext.broadcast({ type: "MEETING_ENDED" });
+  await syncExtensionBadge();
+}
+
+async function applyAuthTokens(token, refreshToken = "") {
+  await ensureRehydrated();
+  const cleanToken = String(token || "").trim();
+  const cleanRefresh = String(refreshToken || "").trim();
+  if (!cleanToken) {
+    return { ok: false, error: "Empty token" };
+  }
+
+  const prevSub = activeAuthSub;
+  const nextSub = parseJwtSub(cleanToken);
+  activeAuthToken = cleanToken;
+  activeAuthSub = nextSub;
+  if (cleanRefresh) activeRefreshToken = cleanRefresh;
+
+  if (prevSub && nextSub && prevSub !== nextSub) {
+    await resetSessionMeetingData(true);
+  }
+
+  const updates = { authToken: cleanToken };
+  if (cleanRefresh) updates.authRefreshToken = cleanRefresh;
+  await ext.storage.set(updates);
+
+  if (!isTokenExpired(cleanToken)) {
+    await setAuthState("authenticated");
+    await resyncProvisionalMeetingAfterLogin();
+    return { ok: true, state: authState };
+  }
+
+  if (activeRefreshToken) {
+    const ok = await refreshAuthToken();
+    return { ok, state: authState };
+  }
+
   await setAuthState("expired");
+  return { ok: false, state: authState, error: "Token expired" };
+}
+
+async function performSignOut() {
+  await ensureRehydrated();
+  await clearAuth("anonymous");
+  await resetSessionMeetingData(true);
+  return { ok: true, state: "anonymous" };
 }
 
 // Exchange the stored refresh token for a new access token via the backend.
@@ -150,8 +217,7 @@ async function doRefresh() {
     return valid;
   }
 
-  // Rate-limit refresh attempts to avoid error loops. If the current access
-  // token is still valid (only expiring soon), keep using it.
+  const expectedSub = activeAuthSub;
   const now = Date.now();
   if (now - lastRefreshAttempt < REFRESH_MIN_INTERVAL) {
     if (activeAuthToken && !isTokenExpired(activeAuthToken)) return true;
@@ -165,24 +231,30 @@ async function doRefresh() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ refresh_token: r.authRefreshToken }),
     });
-    
+
+    // If a newer login replaced the session while refresh was in flight, abort overwrite.
+    if (activeAuthSub && expectedSub && activeAuthSub !== expectedSub) {
+      return !isTokenExpired(activeAuthToken);
+    }
+
     if (!res.ok) {
       if (res.status >= 500) {
         // Backend might be waking up or down. Don't wipe session!
         throw new Error("server error: " + res.status);
       }
       // 4xx error means token is actually invalid/expired
-      await clearAuth();
+      await clearAuth("expired");
       return false;
     }
-    
+
     const data = await res.json();
     if (!data.access_token) {
-      await clearAuth();
+      await clearAuth("expired");
       return false;
     }
 
     activeAuthToken = data.access_token;
+    activeAuthSub = parseJwtSub(data.access_token);
     const updates = { authToken: data.access_token };
     if (data.refresh_token) {
       activeRefreshToken = data.refresh_token;
@@ -265,6 +337,7 @@ async function authFetch(url, options = {}) {
 // ─── WebSocket ───────────────────────────────────────────────────────────────
 function connectWebSocket(meetingId) {
   if (ws) { try { ws.close(); } catch (e) {} ws = null; }
+  if (!meetingId || !activeAuthToken || isTokenExpired(activeAuthToken)) return;
 
   // Both Chrome and Firefox append the token as a query param. (The old
   // comment claiming Firefox MV2 can't do this was stale — Firefox supports
@@ -566,7 +639,13 @@ async function checkForExtensionUpdates(force = false) {
       const now = Date.now();
       if (!force && stored.lastUpdateCheckAt && (now - stored.lastUpdateCheckAt) < UPDATE_THROTTLE_MS) {
         await syncExtensionBadge();
-        return { ok: true, cached: true, version: currentVersion, availableUpdate: stored.availableUpdate || null };
+        return {
+          ok: true,
+          cached: true,
+          version: currentVersion,
+          availableUpdate: stored.availableUpdate || null,
+          latestRelease: stored.latestReleaseInfo || stored.availableUpdate || null,
+        };
       }
 
       const headers = { Accept: "application/vnd.github+json" };
@@ -589,30 +668,51 @@ async function checkForExtensionUpdates(force = false) {
           latestReleaseInfo: releaseInfo,
         });
       } else {
-        return { ok: false, version: currentVersion, error: `GitHub API returned ${res.status}` };
+        const errMsg = res.status === 403 || res.status === 429
+          ? "GitHub API rate limit reached"
+          : `GitHub API returned ${res.status}`;
+        return {
+          ok: false,
+          version: currentVersion,
+          error: errMsg,
+          latestRelease: releaseInfo,
+        };
       }
 
       if (!releaseInfo?.version || compareSemver(releaseInfo.version, currentVersion) <= 0) {
         await ext.storage.remove(["availableUpdate"]);
         await syncExtensionBadge();
-        ext.broadcast({ type: "UPDATE_STATE_CHANGED", availableUpdate: null, version: currentVersion });
-        return { ok: true, upToDate: true, version: currentVersion, availableUpdate: null };
+        ext.broadcast({ type: "UPDATE_STATE_CHANGED", availableUpdate: null, version: currentVersion, latestRelease: releaseInfo || null });
+        return {
+          ok: true,
+          upToDate: true,
+          version: currentVersion,
+          availableUpdate: null,
+          latestRelease: releaseInfo || null,
+        };
       }
 
       const isIgnored = stored.ignoredVersion === releaseInfo.version;
       const isSnoozed = Boolean(stored.updateSnoozeUntil && now < stored.updateSnoozeUntil);
       if (force || (!isIgnored && !isSnoozed)) {
         const nextUpdate = { ...releaseInfo, currentVersion };
-        if (force) await ext.storage.remove(["updateSnoozeUntil"]);
+        if (force) await ext.storage.remove(["updateSnoozeUntil", "ignoredVersion"]);
         await ext.storage.set({ availableUpdate: nextUpdate });
         await syncExtensionBadge();
-        ext.broadcast({ type: "UPDATE_STATE_CHANGED", availableUpdate: nextUpdate, version: currentVersion });
-        return { ok: true, upToDate: false, version: currentVersion, availableUpdate: nextUpdate };
+        ext.broadcast({ type: "UPDATE_STATE_CHANGED", availableUpdate: nextUpdate, version: currentVersion, latestRelease: nextUpdate });
+        return { ok: true, upToDate: false, version: currentVersion, availableUpdate: nextUpdate, latestRelease: nextUpdate };
       }
 
       await ext.storage.remove(["availableUpdate"]);
       await syncExtensionBadge();
-      return { ok: true, suppressed: true, latestVersion: releaseInfo.version, version: currentVersion, availableUpdate: null };
+      return {
+        ok: true,
+        suppressed: true,
+        latestVersion: releaseInfo.version,
+        version: currentVersion,
+        availableUpdate: null,
+        latestRelease: releaseInfo,
+      };
     } catch (err) {
       return { ok: false, version: currentVersion, error: String(err?.message || err) };
     }
@@ -927,6 +1027,10 @@ async function resyncProvisionalMeetingAfterLogin() {
 
 ext.storageOnChanged.addListener(async (changes, area) => {
   if (area !== "local") return;
+  await ensureRehydrated();
+  if (changes.authRefreshToken) {
+    activeRefreshToken = changes.authRefreshToken.newValue || "";
+  }
   if (changes.authToken) {
     const nextToken = changes.authToken.newValue || "";
     const prevSub = activeAuthSub;
@@ -934,26 +1038,28 @@ ext.storageOnChanged.addListener(async (changes, area) => {
     activeAuthToken = nextToken;
     activeAuthSub = nextSub;
 
-    // Account switched: reset cached meeting IDs / pending ends so old-account IDs never bleed across logins
-    if (prevSub && nextSub && prevSub !== nextSub) {
-      if (ws) { try { ws.close(); } catch (e) {} ws = null; }
-      activeMeetingId = null;
-      activeMeetTabId = null;
-      activeMeetCode = "";
-      cachedTranscript = [];
-      stopTabAudioCapture();
-      await ext.storage.remove([...STORAGE_CLEAR_KEYS, "meetCodeMap", "pendingEndMeetings"]);
-      ext.broadcast({ type: "MEETING_ENDED" });
-      await syncExtensionBadge();
+    if (!nextToken) {
+      if (!isExplicitAuthClearing && authState !== "anonymous") {
+        await ext.storage.remove(["authRefreshToken"]);
+        await resetSessionMeetingData(true);
+        await setAuthState("anonymous");
+      }
+      return;
     }
 
-    if (activeAuthToken && !isTokenExpired(activeAuthToken)) {
+    // Account switched: reset cached meeting IDs / pending ends so old-account IDs never bleed across logins
+    if (prevSub && nextSub && prevSub !== nextSub) {
+      await resetSessionMeetingData(true);
+    }
+
+    if (!isTokenExpired(activeAuthToken)) {
       await setAuthState("authenticated");
       await resyncProvisionalMeetingAfterLogin();
+    } else if (activeRefreshToken) {
+      await refreshAuthToken();
+    } else {
+      await setAuthState("expired");
     }
-  }
-  if (changes.authRefreshToken) {
-    activeRefreshToken = changes.authRefreshToken.newValue || "";
   }
 });
 
@@ -1143,12 +1249,28 @@ ext.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
   // ── Auth messages (single source of truth) ────────────────────────────────
   if (msg.type === "GET_AUTH_STATE") {
-    sendResponse({ state: authState, authenticated: authState === "authenticated" });
-    return false;
+    ensureRehydrated().then(() => {
+      sendResponse({ state: authState, authenticated: authState === "authenticated" });
+    });
+    return true;
+  }
+
+  if (msg.type === "AUTH_TOKEN_UPDATED") {
+    applyAuthTokens(msg.token, msg.refreshToken)
+      .then((res) => sendResponse(res))
+      .catch((err) => sendResponse({ ok: false, error: String(err?.message || err) }));
+    return true;
+  }
+
+  if (msg.type === "SIGN_OUT") {
+    performSignOut()
+      .then((res) => sendResponse(res))
+      .catch((err) => sendResponse({ ok: false, error: String(err?.message || err) }));
+    return true;
   }
 
   if (msg.type === "REFRESH_AUTH") {
-    refreshAuthToken().then((ok) => {
+    ensureRehydrated().then(() => refreshAuthToken()).then((ok) => {
       sendResponse({ ok, state: authState, authenticated: authState === "authenticated" });
     });
     return true;
@@ -1185,7 +1307,7 @@ ext.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       if (liveTab && liveState) {
         activeMeetTabId = liveTab.id;
         if (liveState.meetCode) activeMeetCode = liveState.meetCode;
-        ext.storage.set({ activeMeetTabId, activeMeetCode });
+        ext.storage.set({ activeMeetTabId, activeMeetCode, meetingDetected: true });
         sendResponse({ active: Boolean(activeMeetingId || liveState.meetingId), meetingId: activeMeetingId || liveState.meetingId || null });
         return;
       }
@@ -1193,9 +1315,11 @@ ext.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       // If no Meet room tab is open or none is in call while stale currentMeetingId lingered
       if (activeMeetingId && roomTabs.length === 0) {
         await handleMeetingEnd();
+      } else if (!activeMeetingId) {
+        await ext.storage.remove(["meetingDetected"]);
       }
       sendResponse({ active: Boolean(activeMeetingId), meetingId: activeMeetingId || null });
-    })();
+    })().catch(() => sendResponse({ active: false, meetingId: null }));
     return true;
   }
 
@@ -1591,21 +1715,26 @@ ext.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.type === "GET_CONFIG") { sendResponse(MEETMAXXING_CONFIG); return false; }
 
   if (msg.type === "GET_APP_INFO") {
-    ext.storage.get(["availableUpdate", "ignoredVersion", "updateSnoozeUntil", "lastUpdateCheckAt"]).then((st) => {
+    ext.storage.get(["availableUpdate", "latestReleaseInfo", "ignoredVersion", "updateSnoozeUntil", "lastUpdateCheckAt"]).then((st) => {
       sendResponse({
         version: ext.runtime?.getManifest?.()?.version || "",
         isFx: ext.isFx,
         availableUpdate: st?.availableUpdate || null,
+        latestRelease: st?.latestReleaseInfo || st?.availableUpdate || null,
         ignoredVersion: st?.ignoredVersion || "",
         updateSnoozeUntil: st?.updateSnoozeUntil || 0,
         lastUpdateCheckAt: st?.lastUpdateCheckAt || 0,
       });
+    }).catch(() => {
+      sendResponse({ version: ext.runtime?.getManifest?.()?.version || "", isFx: ext.isFx, availableUpdate: null });
     });
     return true;
   }
 
   if (msg.type === "CHECK_FOR_UPDATES") {
-    checkForExtensionUpdates(Boolean(msg.force)).then((res) => sendResponse(res));
+    checkForExtensionUpdates(Boolean(msg.force))
+      .then((res) => sendResponse(res))
+      .catch((err) => sendResponse({ ok: false, version: ext.runtime?.getManifest?.()?.version || "", error: String(err?.message || err) }));
     return true;
   }
 
@@ -1622,7 +1751,7 @@ ext.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       const ver = ext.runtime?.getManifest?.()?.version || "";
       ext.broadcast({ type: "UPDATE_STATE_CHANGED", availableUpdate: null, version: ver });
       sendResponse({ ok: true });
-    })();
+    })().catch((err) => sendResponse({ ok: false, error: String(err?.message || err) }));
     return true;
   }
 

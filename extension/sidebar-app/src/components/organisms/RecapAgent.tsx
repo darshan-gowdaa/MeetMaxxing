@@ -1,38 +1,26 @@
-import { useState } from "react";
-import { copyToClipboard } from "../../lib/utils";
+import { CopyButton } from "../atoms/CopyButton";
 import { MarkdownView } from "../atoms/MarkdownView";
 import { Skeleton } from "../atoms/Skeleton";
 
 export function RecapAgent({ recap, isProcessing }: { recap: string; isProcessing?: boolean }) {
-  const [copied, setCopied] = useState(false);
-
   return (
     <div className="bg-tertiary-container border-border rounded-[24px] border p-3 min-h-[140px] flex flex-col shrink-0">
       <div className="flex items-center justify-between mb-1 shrink-0 h-[28px]">
         <h3 className="text-[11px] font-extrabold uppercase tracking-[0.1em] text-on-tertiary-container flex items-center gap-2">
           <i className="ri-article-fill text-sm" /> AI Recap
         </h3>
-        {recap && !isProcessing && (
-          <button
-            onClick={() => copyToClipboard(recap, () => { setCopied(true); setTimeout(() => setCopied(false), 2000); })}
-            className="w-7 h-7 flex items-center justify-center rounded-xl bg-surface-container-high hover:bg-tertiary-container text-text-muted hover:text-on-tertiary-container active:opacity-80 transition-all shadow-sm"
-            title="Copy Recap"
-          >
-            <i className={copied ? "ri-check-line text-success" : "ri-clipboard-line"} />
-          </button>
-        )}
+        {recap && !isProcessing && <CopyButton text={recap} title="Copy Recap" />}
       </div>
-      <div className="mt-2 flex-1 flex flex-col justify-center">
+      <div className="mt-2 flex-1 flex flex-col justify-center min-w-0">
         {isProcessing ? (
-          <div className="flex flex-col gap-2 flex-1 relative cursor-not-allowed">
-            <div className="absolute inset-0 z-10"></div>
+          <div className="flex flex-col gap-2 flex-1 relative cursor-wait" aria-busy="true">
             <Skeleton lines={3} />
             <Skeleton lines={2} />
             <Skeleton lines={1} />
           </div>
         ) : recap ? (
-          <div className="rounded-[24px] bg-surface-container border border-border text-[13px] text-text leading-relaxed shadow-inner overflow-hidden transition-all hover:brightness-110 break-words">
-            <MarkdownView className="recap-markdown p-3.5">
+          <div className="rounded-[20px] bg-surface-container border border-border text-[13px] text-text leading-relaxed shadow-inner overflow-hidden break-words">
+            <MarkdownView className="recap-markdown markdown-body p-3.5">
               {recap}
             </MarkdownView>
           </div>

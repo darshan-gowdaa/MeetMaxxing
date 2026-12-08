@@ -4,6 +4,7 @@ export interface M3eLoadingProps {
   size?: "xs" | "sm" | "md" | "lg";
   variant?: "uncontained" | "contained";
   className?: string;
+  slot?: string;
 }
 
 const SIZE_MAP = {
@@ -14,10 +15,11 @@ const SIZE_MAP = {
 };
 
 /** Official M3E shape-morphing loading indicator wrapper sized for the extension sidebar. */
-export function M3eLoading({ size = "md", variant = "uncontained", className = "" }: M3eLoadingProps) {
+export function M3eLoading({ size = "md", variant = "uncontained", className = "", slot }: M3eLoadingProps) {
   const px = SIZE_MAP[size];
   return (
     <span
+      slot={slot}
       role="status"
       aria-label="Loading"
       className={`inline-flex items-center justify-center shrink-0 ${className}`}

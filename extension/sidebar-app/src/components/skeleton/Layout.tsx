@@ -1,144 +1,316 @@
+import { useState, useEffect } from "react";
 import { RiAlertLine as ShieldAlert } from "@remixicon/react";
 import { M3eBadge } from "@m3e/react/badge";
+import { M3eButton } from "@m3e/react/button";
+import { M3eCard } from "@m3e/react/card";
+import { M3eIconButton } from "@m3e/react/icon-button";
 import { M3eLoading } from "../atoms/M3eLoading";
-import { getWebUrl } from "../../config";
 
-export function Header({ meetingId, isEnded, elapsedTime, triggerAction, isEnding, poweredBy, availableUpdate, onOpenUpdate }: any) {
+interface HeaderProps {
+  authToken?: string;
+  userProfile?: { email: string; name: string } | null;
+  meetingId?: string;
+  isEnded?: boolean;
+  elapsedTime?: string;
+  triggerAction?: (action: string) => void;
+  isEnding?: boolean;
+  poweredBy?: string;
+  availableUpdate?: { version: string } | null;
+  onOpenUpdate?: () => void;
+  onSignOut?: () => void | Promise<void>;
+  onOpenUrl?: (urlOrPath: string) => void;
+}
+
+export function Header({
+  authToken,
+  userProfile,
+  meetingId,
+  isEnded,
+  elapsedTime,
+  triggerAction,
+  isEnding,
+  poweredBy,
+  availableUpdate,
+  onOpenUpdate,
+  onSignOut,
+  onOpenUrl,
+}: HeaderProps) {
+  const [confirmSignOut, setConfirmSignOut] = useState(false);
+
+  useEffect(() => {
+    setConfirmSignOut(false);
+  }, [authToken, meetingId]);
+
   const isByok = (poweredBy || "").toLowerCase().startsWith("byok");
   const displayEngine = isByok
-    ? poweredBy.replace(/^byok:\s*/i, "")
+    ? (poweredBy || "").replace(/^byok:\s*/i, "")
     : (poweredBy || "MeetMaxxing AI").replace(/^meetmaxxing ai\s*\(?/i, "").replace(/\)$/, "") || "Default";
 
+  const isLive = Boolean(meetingId && !isEnded);
+  const statusLabel = !authToken ? "Signed out" : isLive ? "Live" : isEnded ? "Ended" : "Idle";
+  const accountLabel = userProfile?.email || userProfile?.name || "";
+
+  const handleSignOutClick = () => {
+    if (isLive) {
+      setConfirmSignOut((prev) => !prev);
+      return;
+    }
+    onSignOut?.();
+  };
+
   return (
-    <header className="flex items-center justify-between px-3.5 py-2.5 mx-3 mt-3 mb-1 bg-surface-container border border-border shrink-0 shadow-lg z-10 rounded-[24px] box-border transition-all">
-      <div className="flex items-center gap-2 shrink min-w-0">
-        <div className="flex items-center gap-1.5 font-bold text-[16px] tracking-tight text-primary shrink-0">
-          <span className="text-primary flex items-center justify-center text-lg shrink-0"><i className="ri-sparkling-2-fill" /></span>
-          <span>MeetMaxxing</span>
+    <header className="flex flex-col px-3 py-2.5 mx-2.5 mt-2.5 mb-1 bg-surface-container border border-border shrink-0 shadow-lg z-10 rounded-[22px] box-border transition-all">
+      {/* Row 1: Brand + Live Status + Primary Controls (guaranteed zero overflow at 380px) */}
+      <div className="flex items-center justify-between gap-2 min-w-0">
+        <div className="flex items-center gap-1.5 font-bold text-[15px] tracking-tight text-primary min-w-0">
+          <span className="text-primary flex items-center justify-center text-base shrink-0">
+            <i className="ri-sparkling-2-fill" />
+          </span>
+          <span className="truncate">MeetMaxxing</span>
         </div>
-        <div
-          className={`flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border truncate max-w-[130px] transition-all cursor-default ${
-            isByok
-              ? "bg-amber-500/10 text-amber-500 border-amber-500/30"
-              : "bg-primary/10 text-primary border-primary/20"
-          }`}
-          title={isByok ? `Using Your API Key (BYOK): ${poweredBy}` : `Using MeetMaxxing AI: ${poweredBy || "Default pool"}`}
-        >
-          <i className={isByok ? "ri-key-2-fill text-[11px] shrink-0" : "ri-sparkling-fill text-[10px] shrink-0"} />
-          <span className="truncate">{isByok ? `BYOK: ${displayEngine}` : displayEngine}</span>
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          <div
+            id="status-badge"
+            className={`flex items-center gap-1 px-2 py-0.5 rounded-full text-[9px] font-extrabold tracking-[0.08em] uppercase transition-colors shrink-0 border ${
+              isLive
+                ? "bg-success-container text-on-success-container border-success/30 shadow-sm"
+                : !authToken
+                  ? "bg-warning-container text-on-warning-container border-warning/30"
+                  : "bg-surface-container-high text-text-muted border-border"
+            }`}
+          >
+            <span
+              className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                isLive ? "bg-success animate-pulse" : !authToken ? "bg-warning" : "bg-text-muted"
+              }`}
+            />
+            <span>{statusLabel}</span>
+          </div>
+
+          {meetingId && (
+            <div
+              id="timer"
+              className="text-[11px] font-mono font-bold tracking-wide text-text bg-surface-container-high px-2 py-0.5 rounded-full border border-border shrink-0"
+            >
+              {elapsedTime}
+            </div>
+          )}
+
+          {isLive && triggerAction && (
+            <M3eButton
+              variant="tonal"
+              size="extra-small"
+              disabled={isEnding}
+              aria-label="End Meeting & Process Summary"
+              title="End Meeting & Process Summary"
+              style={{
+                ["--m3e-tonal-button-container-color" as string]: "var(--risk-container)",
+                ["--m3e-tonal-button-label-text-color" as string]: "var(--on-risk-container)",
+              }}
+              onClick={() => triggerAction("REQUEST_END_MEETING")}
+            >
+              {isEnding ? (
+                <span className="inline-flex items-center gap-1">
+                  <M3eLoading size="xs" className="text-on-risk-container" />
+                  <span>Stopping</span>
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1 font-bold">
+                  <i className="ri-stop-mini-fill text-xs" />
+                  <span>Stop</span>
+                </span>
+              )}
+            </M3eButton>
+          )}
+
+          {authToken && onSignOut && (
+            <M3eIconButton
+              size="extra-small"
+              aria-label={accountLabel ? `Sign out (${accountLabel})` : "Sign out"}
+              title={accountLabel ? `Signed in as ${accountLabel} — Sign out` : "Sign out"}
+              onClick={handleSignOutClick}
+            >
+              <i className="ri-logout-box-r-line text-[14px] text-text-muted" />
+            </M3eIconButton>
+          )}
         </div>
       </div>
-      <div className="flex items-center gap-1.5 shrink-0">
-        <div id="status-badge" className={`flex items-center gap-1 px-2 py-1 rounded-full text-[9px] font-extrabold tracking-[0.1em] uppercase transition-colors shrink-0 ${meetingId && !isEnded ? "bg-success-container text-on-success-container border border-border shadow-sm" : "bg-surface-container-high text-text-muted border border-border"}`}>
-          <span className={`w-2 h-2 rounded-full ${meetingId && !isEnded ? "bg-success animate-pulse" : "bg-text-muted"}`} />
-          <span>{meetingId && !isEnded ? "Live" : "Idle"}</span>
-        </div>
-        <div id="timer" className="text-xs font-mono font-bold tracking-wide text-text bg-surface-container-high px-2 py-1 rounded-full border border-border shadow-inner shrink-0">{elapsedTime}</div>
-        {meetingId && !isEnded && (
-          <button
-            className="inline-flex items-center justify-center gap-2 px-2.5 py-1 text-[11px] font-bold rounded-full cursor-pointer transition-colors whitespace-nowrap bg-risk-container text-on-risk-container border border-border hover:brightness-110 shrink-0 disabled:opacity-75 disabled:cursor-not-allowed"
-            title="End Meeting & Process Summary"
-            disabled={isEnding}
-            onClick={() => triggerAction("REQUEST_END_MEETING")}
-          >
-            {isEnding ? (
-              <span className="inline-flex items-center gap-1.5">
-                <M3eLoading size="xs" className="text-on-risk-container" />
-                <span>Stopping...</span>
+
+      {/* Row 2: Active AI Engine / Account Summary + Update Chip */}
+      {(authToken || availableUpdate) && (
+        <div className="flex items-center justify-between gap-2 pt-1.5 mt-1.5 border-t border-border/60 min-w-0">
+          {authToken ? (
+            <button
+              type="button"
+              onClick={() => onOpenUrl?.("/settings/api-keys")}
+              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border min-w-0 max-w-[235px] transition-colors cursor-pointer hover:brightness-110 ${
+                isByok
+                  ? "bg-warning-container/60 text-on-warning-container border-warning/30"
+                  : "bg-primary-dim text-primary border-primary/20"
+              }`}
+              title={`${isByok ? "BYOK Engine" : "Active AI Engine"}: ${poweredBy || displayEngine} (Click to configure)`}
+            >
+              <i className={isByok ? "ri-key-2-fill text-[10px] shrink-0" : "ri-sparkling-fill text-[10px] shrink-0"} />
+              <span className="truncate">{isByok ? `BYOK: ${displayEngine}` : displayEngine}</span>
+            </button>
+          ) : (
+            <span className="text-[10px] text-text-muted truncate">Ready when you sign in</span>
+          )}
+
+          <div className="flex items-center gap-1.5 shrink-0 min-w-0">
+            {!isLive && accountLabel && (
+              <span
+                className="text-[10px] text-text-muted truncate max-w-[115px]"
+                title={accountLabel}
+              >
+                {accountLabel}
               </span>
-            ) : (
-              <>
-                <i className="ri-stop-mini-fill text-xs" /> Stop
-              </>
             )}
-          </button>
-        )}
-        {availableUpdate && (
-          <button
-            type="button"
-            onClick={onOpenUpdate}
-            title={`Update available: v${availableUpdate.version}`}
-            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9.5px] font-bold bg-primary-container text-on-primary-container border border-primary/30 hover:brightness-110 transition-all shrink-0"
-          >
-            <M3eBadge size="small" style={{ ["--m3e-badge-container-color" as string]: "var(--primary)" }} />
-            <span>v{availableUpdate.version}</span>
-          </button>
-        )}
-      </div>
+            {availableUpdate && (
+              <button
+                type="button"
+                onClick={onOpenUpdate}
+                title={`Update available: v${availableUpdate.version}`}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-primary-container text-on-primary-container border border-primary/30 hover:brightness-110 transition-all shrink-0 cursor-pointer"
+              >
+                <M3eBadge
+                  size="small"
+                  style={{ ["--m3e-badge-container-color" as string]: "var(--primary)" }}
+                />
+                <span>v{availableUpdate.version}</span>
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Confirmation guard if user clicks Sign out mid-call */}
+      {confirmSignOut && (
+        <div className="flex items-center justify-between gap-2 pt-2 mt-2 border-t border-risk/30 text-[11px]">
+          <span className="text-on-risk-container font-medium truncate">Sign out during active call?</span>
+          <div className="flex items-center gap-1 shrink-0">
+            <M3eButton
+              variant="text"
+              size="extra-small"
+              onClick={() => setConfirmSignOut(false)}
+            >
+              Cancel
+            </M3eButton>
+            <M3eButton
+              variant="filled"
+              size="extra-small"
+              style={{
+                ["--m3e-filled-button-container-color" as string]: "var(--risk)",
+                ["--m3e-filled-button-label-text-color" as string]: "var(--on-risk)",
+              }}
+              onClick={() => {
+                setConfirmSignOut(false);
+                onSignOut?.();
+              }}
+            >
+              Sign out
+            </M3eButton>
+          </div>
+        </div>
+      )}
     </header>
   );
 }
 
-export function Footer({ meetingId, isEnded, poweredBy }: any) {
+export function Footer({
+  meetingId,
+  isEnded,
+  openUrl,
+}: {
+  meetingId?: string;
+  isEnded?: boolean;
+  poweredBy?: string;
+  openUrl?: (path: string) => void;
+}) {
   if (!meetingId || isEnded) return null;
-  const isByok = (poweredBy || "").toLowerCase().startsWith("byok");
 
   return (
-    <footer className="p-3 mx-3 mb-3 mt-1 border border-border bg-surface-container flex flex-col justify-center shrink-0 shadow-xl rounded-[28px] transition-all gap-2">
-      <a
-        href={getWebUrl()}
-        target="_blank"
-        rel="noreferrer"
-        className="flex items-center justify-center gap-2 w-full py-3 px-5 rounded-full bg-surface-container-high border border-border text-text text-[13px] font-bold tracking-wide transition-all hover:brightness-110 hover:text-primary no-underline group active:opacity-80"
+    <footer className="px-3 py-2 mx-2.5 mb-1 mt-1 border border-border bg-surface-container flex flex-col justify-center shrink-0 shadow-lg rounded-[22px] transition-all">
+      <M3eButton
+        variant="tonal"
+        size="small"
+        style={{ width: "100%" }}
+        onClick={() => openUrl?.(`/meetings/${meetingId}`)}
       >
-        <i className="ri-layout-masonry-fill text-lg" />
-        <span>Open Intelligence Dashboard</span>
-        <i className="ri-arrow-right-up-line ml-auto opacity-50 group-hover:opacity-100 transition-opacity" />
-      </a>
-      {poweredBy && (
-        <div className="flex items-center justify-center gap-1.5 py-1 px-3 rounded-full bg-surface-container-high/60 border border-border/50 text-[10px] font-medium tracking-wide">
-          {isByok ? (
-            <>
-              <i className="ri-key-2-fill text-amber-500 text-xs" />
-              <span className="font-bold text-amber-500">Active Engine:</span>
-              <span className="text-text truncate max-w-[200px]">{poweredBy}</span>
-            </>
-          ) : (
-            <>
-              <i className="ri-sparkling-fill text-primary text-xs" />
-              <span className="font-bold text-primary">Active Engine:</span>
-              <span className="text-text truncate max-w-[200px]">{poweredBy}</span>
-            </>
-          )}
-        </div>
-      )}
+        <i slot="icon" className="ri-layout-masonry-fill text-base" />
+        Open Intelligence Dashboard
+        <i slot="trailing-icon" className="ri-arrow-right-up-line text-sm opacity-75" />
+      </M3eButton>
     </footer>
   );
 }
 
-export function ErrorBanner({ errorMessage, clearError }: any) {
+export function ErrorBanner({
+  errorMessage,
+  clearError,
+  openUrl,
+}: {
+  errorMessage?: string;
+  clearError?: () => void;
+  openUrl?: (path: string) => void;
+}) {
   if (!errorMessage) return null;
-  const isApiError = errorMessage.includes("Limit Exceeded") || errorMessage.includes("API key") || errorMessage.includes("API keys");
-  
+  const isApiError =
+    errorMessage.includes("Limit Exceeded") ||
+    errorMessage.includes("API key") ||
+    errorMessage.includes("API keys");
+
   return (
-    <div className="p-4 rounded-[24px] bg-risk-container border border-border flex flex-col gap-3 text-[13px] text-on-risk-container shadow-lg animate-fade-in mb-3 relative overflow-hidden group">
-      <div className="absolute top-0 left-0 w-1 h-full bg-risk opacity-80" />
-      <div className="flex items-start gap-3 w-full">
-        <ShieldAlert className="w-[18px] h-[18px] text-risk shrink-0 mt-[1px]" />
-        <div className="flex flex-col gap-1 pr-6 flex-1 min-w-0">
-          <span className="font-bold text-on-risk-container tracking-tight text-[14px]">Something went wrong</span>
-          <span className="leading-relaxed opacity-90 break-words">{errorMessage}</span>
+    <M3eCard
+      variant="filled"
+      className="mb-2.5 shrink-0"
+      style={{
+        display: "block",
+        ["--m3e-card-container-color" as string]: "var(--risk-container)",
+        ["--m3e-card-shape" as string]: "20px",
+      }}
+    >
+      <div className="p-3.5 flex flex-col gap-2.5 text-[12.5px] text-on-risk-container relative">
+        <div className="flex items-start gap-2.5 w-full">
+          <ShieldAlert className="w-[18px] h-[18px] text-risk shrink-0 mt-0.5" />
+          <div className="flex flex-col gap-0.5 pr-7 flex-1 min-w-0">
+            <span className="font-bold text-on-risk-container tracking-tight text-[13px]">
+              Something went wrong
+            </span>
+            <span className="leading-relaxed opacity-95 break-words">{errorMessage}</span>
+          </div>
+          {clearError && (
+            <div className="absolute top-2 right-2">
+              <M3eIconButton
+                size="extra-small"
+                aria-label="Dismiss error"
+                title="Dismiss"
+                onClick={clearError}
+              >
+                <i className="ri-close-line text-base text-on-risk-container" />
+              </M3eIconButton>
+            </div>
+          )}
         </div>
-        {clearError && (
-          <button onClick={clearError} className="absolute top-3 right-3 w-7 h-7 rounded-full flex items-center justify-center text-on-risk-container opacity-50 hover:opacity-100 hover:bg-on-risk hover:text-risk-container transition-all active:scale-95" title="Dismiss">
-            <i className="ri-close-line text-lg" />
-          </button>
+
+        {isApiError && (
+          <div className="pl-[28px] w-full">
+            <M3eButton
+              variant="filled"
+              size="extra-small"
+              style={{
+                ["--m3e-filled-button-container-color" as string]: "var(--risk)",
+                ["--m3e-filled-button-label-text-color" as string]: "var(--on-risk)",
+              }}
+              onClick={() => openUrl?.("/settings/api-keys")}
+            >
+              <i slot="icon" className="ri-key-2-fill text-xs" />
+              Manage API Keys
+            </M3eButton>
+          </div>
         )}
       </div>
-      
-      {isApiError && (
-        <div className="pl-[30px] w-full">
-          <a 
-            href={`${getWebUrl()}/settings/api-keys`}
-            target="_blank"
-            rel="noreferrer"
-            className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 bg-risk text-risk-container rounded-full text-[11px] font-bold hover:brightness-110 active:scale-95 transition-all no-underline"
-          >
-            <i className="ri-key-2-fill" />
-            Manage API Keys
-          </a>
-        </div>
-      )}
-    </div>
+    </M3eCard>
   );
 }

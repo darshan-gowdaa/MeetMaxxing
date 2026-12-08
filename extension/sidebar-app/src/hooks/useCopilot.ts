@@ -1,6 +1,6 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useMemo, useCallback } from "react";
 import type { TranscriptChunk, CopilotUpdate, ReleaseUpdateInfo } from "../types";
-import { getBaseUrlBackend } from "../config";
+import { getBaseUrlBackend, getWebUrl } from "../config";
 
 declare const chrome: any;
 declare const browser: any;
@@ -50,17 +50,87 @@ function storageRemove(keys: string[]) {
   } catch {}
 }
 
-function sendRuntimeMessage(msg: any, cb?: (res: any) => void) {
-  if (!isExtAlive() || !ext?.runtime?.sendMessage) return;
+const GITHUB_RELEASE_API = "https://api.github.com/repos/darshan-gowdaa/MeetMaxxing/releases/latest";
+const GITHUB_RELEASES_WEB = "https://github.com/darshan-gowdaa/MeetMaxxing/releases";
+
+function decodeJwtPayload(token: string): Record<string, any> | null {
+  try {
+    const part = String(token || "").split(".")[1];
+    if (!part) return null;
+    const base64 = part.replace(/-/g, "+").replace(/_/g, "/");
+    const padded = base64.padEnd(Math.ceil(base64.length / 4) * 4, "=");
+    const bin = atob(padded);
+    const bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
+    const json = typeof TextDecoder !== "undefined" ? new TextDecoder().decode(bytes) : bin;
+    return JSON.parse(json);
+  } catch {
+    return null;
+  }
+}
+
+function isJwtExpired(token: string): boolean {
+  const payload = decodeJwtPayload(token);
+  if (!payload || typeof payload.exp !== "number") return false;
+  return Date.now() >= payload.exp * 1000;
+}
+
+function compareSemver(a: string, b: string): number {
+  const parse = (v: string) => {
+    const cleaned = String(v || "").trim().replace(/^v/i, "");
+    const [core, pre = ""] = cleaned.split("-", 2);
+    const nums = core.split(".").map((n) => parseInt(n, 10) || 0);
+    return { nums, pre };
+  };
+  const pa = parse(a);
+  const pb = parse(b);
+  const len = Math.max(pa.nums.length, pb.nums.length, 3);
+  for (let i = 0; i < len; i++) {
+    const da = pa.nums[i] || 0;
+    const db = pb.nums[i] || 0;
+    if (da > db) return 1;
+    if (da < db) return -1;
+  }
+  if (!pa.pre && pb.pre) return 1;
+  if (pa.pre && !pb.pre) return -1;
+  if (pa.pre === pb.pre) return 0;
+  return pa.pre > pb.pre ? 1 : -1;
+}
+
+function sendRuntimeMessage(msg: any, cb?: (res: any) => void, timeoutMs = 12000) {
+  let settled = false;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const finish = (res: any) => {
+    if (settled) return;
+    settled = true;
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    if (cb) cb(res);
+  };
+
+  if (!isExtAlive() || !ext?.runtime?.sendMessage) {
+    finish(null);
+    return;
+  }
+
+  if (cb && timeoutMs > 0) {
+    timer = setTimeout(() => finish(null), timeoutMs);
+  }
+
   try {
     const maybePromise = ext.runtime.sendMessage(msg, (res: any) => {
-      void ext.runtime?.lastError;
-      if (cb) cb(res);
+      const err = ext.runtime?.lastError;
+      finish(err ? null : res ?? null);
     });
     if (maybePromise && typeof maybePromise.then === "function") {
-      maybePromise.then((res: any) => cb && cb(res)).catch(() => cb && cb(null));
+      maybePromise
+        .then((res: any) => finish(res ?? null))
+        .catch(() => finish(null));
     }
-  } catch {}
+  } catch {
+    finish(null);
+  }
 }
 
 export function useCopilot() {
@@ -91,14 +161,38 @@ export function useCopilot() {
   const [ccUnavailable, setCcUnavailable] = useState<boolean>(false);
   const [tabAudioActive, setTabAudioActive] = useState<boolean>(false);
   const [tabAudioPending, setTabAudioPending] = useState<boolean>(false);
-  const [appVersion, setAppVersion] = useState<string>("");
-  const [isFxBrowser, setIsFxBrowser] = useState<boolean>(false);
+  const [appVersion, setAppVersion] = useState<string>(() => {
+    try {
+      return ext?.runtime?.getManifest?.()?.version || "";
+    } catch {
+      return "";
+    }
+  });
+  const [isFxBrowser, setIsFxBrowser] = useState<boolean>(() => typeof browser !== "undefined");
   const [availableUpdate, setAvailableUpdate] = useState<ReleaseUpdateInfo | null>(null);
+  const [latestRelease, setLatestRelease] = useState<ReleaseUpdateInfo | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState<boolean>(false);
   const [updateStatusText, setUpdateStatusText] = useState<string>("");
+  const updateStatusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastCopilotStateJsonRef = useRef<string>("");
   const meetingIdRef = useRef<string>("");
+  const authTokenRef = useRef<string>("");
   meetingIdRef.current = meetingId;
+  authTokenRef.current = authToken;
+
+  const userProfile = useMemo(() => {
+    if (!authToken) return null;
+    const payload = decodeJwtPayload(authToken);
+    if (!payload) return null;
+    const email = typeof payload.email === "string" ? payload.email : "";
+    const meta = payload.user_metadata || {};
+    const name =
+      (typeof meta.name === "string" && meta.name) ||
+      (typeof meta.full_name === "string" && meta.full_name) ||
+      (email ? email.split("@")[0] : "");
+    if (!email && !name) return null;
+    return { email, name };
+  }, [authToken]);
 
   useEffect(() => {
     const timer = setInterval(() => {
@@ -218,35 +312,116 @@ export function useCopilot() {
   };
 
   useEffect(() => {
-    storageGet(["transcript", "copilot_state", "currentMeetingId", "currentMeetingTitle", "meetingTitle", "poweredBy", "meetingStartTime", "authToken", "authState", "backendStarting", "mm_consent_granted", "meetingDetected", "ccUnavailable", "tabAudioActive", "tabAudioPending", "availableUpdate"], (res: any) => {
-      if (res.authToken) setAuthToken(res.authToken);
-      if (res.currentMeetingId) setMeetingId(res.currentMeetingId);
-      if (res.meetingTitle || res.currentMeetingTitle) setMeetingTitle(res.meetingTitle || res.currentMeetingTitle);
-      if (res.transcript && Array.isArray(res.transcript)) setTranscriptLines(res.transcript);
+    const applyStorageSnapshot = (res: Record<string, any>) => {
+      if ("authToken" in res) {
+        setAuthToken(res.authToken || "");
+      }
+      if ("authState" in res && res.authState) {
+        if (res.authToken && !isJwtExpired(res.authToken) && res.authState !== "authenticated") {
+          setAuthState("authenticated");
+        } else if (!res.authToken && res.authState === "authenticated") {
+          setAuthState("anonymous");
+        } else {
+          setAuthState(res.authState);
+        }
+      } else if ("authToken" in res) {
+        const tok = res.authToken || "";
+        setAuthState(tok ? (isJwtExpired(tok) ? "expired" : "authenticated") : "anonymous");
+      }
+
+      if (res.currentMeetingId) {
+        setMeetingId(res.currentMeetingId);
+        setIsEnded(false);
+        setMeetingDetected(false);
+      } else if (meetingIdRef.current) {
+        setIsEnded(true);
+      }
+      if ("meetingTitle" in res || "currentMeetingTitle" in res) {
+        setMeetingTitle(res.meetingTitle || res.currentMeetingTitle || "Google Meet Session");
+      }
+      if (res.transcript && Array.isArray(res.transcript)) {
+        setTranscriptLines((prev) => {
+          if (prev.length === res.transcript.length) {
+            if (prev.length === 0) return prev;
+            const lastPrev = prev[prev.length - 1];
+            const lastRes = res.transcript[res.transcript.length - 1];
+            if (
+              lastPrev?.text === lastRes?.text &&
+              lastPrev?.speaker === lastRes?.speaker &&
+              lastPrev?.timestamp === lastRes?.timestamp &&
+              lastPrev?.isFinal === lastRes?.isFinal &&
+              lastPrev?.utteranceId === lastRes?.utteranceId
+            ) {
+              return prev;
+            }
+          }
+          return res.transcript;
+        });
+      }
+      if (res.copilot_state) {
+        const serialized = JSON.stringify(res.copilot_state);
+        if (serialized !== lastCopilotStateJsonRef.current) {
+          lastCopilotStateJsonRef.current = serialized;
+          handleCopilotUpdate(res.copilot_state);
+          if (!res.copilot_state.error && res.copilot_state.error_message) {
+            setErrorMessage(res.copilot_state.error_message);
+          }
+        }
+      } else {
+        lastCopilotStateJsonRef.current = "";
+      }
       if (res.poweredBy) setPoweredBy(res.poweredBy);
       if (res.meetingStartTime) setMeetingStartTime(res.meetingStartTime);
-      if (res.copilot_state) {
-        lastCopilotStateJsonRef.current = JSON.stringify(res.copilot_state);
-        handleCopilotUpdate(res.copilot_state);
-      }
-      if (res.authState) setAuthState(res.authState);
-      if (res.backendStarting) setBackendStarting(true);
+      setBackendStarting(Boolean(res.backendStarting));
       if (res.mm_consent_granted !== undefined) setConsentGiven(Boolean(res.mm_consent_granted));
-      if (!res.currentMeetingId && res.meetingDetected !== undefined) setMeetingDetected(Boolean(res.meetingDetected));
+      if (!res.currentMeetingId && res.meetingDetected !== undefined) {
+        setMeetingDetected(Boolean(res.meetingDetected));
+      }
       if (res.ccUnavailable !== undefined) setCcUnavailable(Boolean(res.ccUnavailable));
       if (res.tabAudioActive !== undefined) setTabAudioActive(Boolean(res.tabAudioActive));
       if (res.tabAudioPending !== undefined) setTabAudioPending(Boolean(res.tabAudioPending));
-      if (res.availableUpdate) setAvailableUpdate(res.availableUpdate);
+      if (res.availableUpdate !== undefined) setAvailableUpdate(res.availableUpdate || null);
+      if (res.latestReleaseInfo) setLatestRelease(res.latestReleaseInfo);
+    };
+
+    const keys = [
+      "transcript",
+      "copilot_state",
+      "currentMeetingId",
+      "currentMeetingTitle",
+      "meetingTitle",
+      "poweredBy",
+      "meetingStartTime",
+      "authToken",
+      "authState",
+      "backendStarting",
+      "mm_consent_granted",
+      "meetingDetected",
+      "ccUnavailable",
+      "tabAudioActive",
+      "tabAudioPending",
+      "availableUpdate",
+      "latestReleaseInfo",
+    ];
+
+    const alive = storageGet(keys, (res: any) => {
+      applyStorageSnapshot(res);
       if (!res.currentMeetingId) {
         sendRuntimeMessage({ type: "SYNC_MEETING_STATE" });
       }
     });
 
-    sendRuntimeMessage({ type: "GET_APP_INFO" }, (info: any) => {
-      if (info?.version) setAppVersion(info.version);
-      if (typeof info?.isFx === "boolean") setIsFxBrowser(info.isFx);
-      if (info?.availableUpdate !== undefined) setAvailableUpdate(info.availableUpdate || null);
-    });
+    if (!alive) {
+      setAuthState("anonymous");
+      setErrorMessage("Extension updated — reload this Google Meet tab to reconnect.");
+    } else {
+      sendRuntimeMessage({ type: "GET_APP_INFO" }, (info: any) => {
+        if (info?.version) setAppVersion(info.version);
+        if (typeof info?.isFx === "boolean") setIsFxBrowser(info.isFx);
+        if (info?.availableUpdate !== undefined) setAvailableUpdate(info.availableUpdate || null);
+        if (info?.latestRelease) setLatestRelease(info.latestRelease);
+      });
+    }
 
     const messageListener = (msg: any) => {
       if (!msg || !msg.type) return;
@@ -254,6 +429,19 @@ export function useCopilot() {
       else if (msg.type === "COPILOT_UPDATE" && msg.data) handleCopilotUpdate(msg.data);
       else if (msg.type === "AUTH_STATE_CHANGED") {
         if (msg.state) setAuthState(msg.state);
+        if (msg.state === "anonymous" || msg.state === "expired") {
+          setAuthToken("");
+          if (msg.state === "anonymous") {
+            setMeetingId("");
+            setIsEnded(false);
+            setMeetingDetected(false);
+            setTranscriptLines([]);
+            setSuggestions([]);
+            setNextQuestions([]);
+            setRecap("");
+            setErrorMessage("");
+          }
+        }
       } else if (msg.type === "BACKEND_STARTING") {
         setBackendStarting(true);
       } else if (msg.type === "BACKEND_READY") {
@@ -277,37 +465,66 @@ export function useCopilot() {
         setIsEnded(true);
         setMeetingDetected(false);
       } else if (msg.type === "MIC_ERROR") {
-        setErrorMessage("Tab audio capture failed (Mic permission missing or blocked). Please allow it in Chrome Settings.");
+        setErrorMessage(
+          msg.message ||
+            "Tab audio capture failed (permission missing or blocked). Please allow it in browser settings."
+        );
       } else if (msg.type === "UPDATE_STATE_CHANGED") {
         if (msg.version) setAppVersion(msg.version);
         setAvailableUpdate(msg.availableUpdate || null);
+        if (msg.latestRelease) setLatestRelease(msg.latestRelease);
       }
     };
 
     const storageListener = (changes: any, area: string) => {
-      if (area === "local") {
-        if (changes.transcript && Array.isArray(changes.transcript.newValue)) setTranscriptLines(changes.transcript.newValue);
-        if (changes.currentMeetingId) {
-          if (!changes.currentMeetingId.newValue && changes.currentMeetingId.oldValue) setIsEnded(true);
-          else if (changes.currentMeetingId.newValue) {
-            setIsEnded(false);
-            setMeetingDetected(false);
-            setMeetingId(changes.currentMeetingId.newValue);
-          }
-        }
-        if (changes.meetingTitle?.newValue) setMeetingTitle(changes.meetingTitle.newValue);
-        if (changes.meetingStartTime?.newValue) setMeetingStartTime(changes.meetingStartTime.newValue);
-        if (changes.authToken?.newValue) setAuthToken(changes.authToken.newValue);
-        if (changes.authState?.newValue) setAuthState(changes.authState.newValue);
-        if (changes.backendStarting) setBackendStarting(!!changes.backendStarting.newValue);
-        if (changes.poweredBy?.newValue) setPoweredBy(changes.poweredBy.newValue);
-        if (changes.mm_consent_granted) setConsentGiven(Boolean(changes.mm_consent_granted.newValue));
-        if (changes.meetingDetected) setMeetingDetected(Boolean(changes.meetingDetected.newValue));
-        if (changes.ccUnavailable !== undefined) setCcUnavailable(Boolean(changes.ccUnavailable.newValue));
-        if (changes.tabAudioActive !== undefined) setTabAudioActive(Boolean(changes.tabAudioActive.newValue));
-        if (changes.tabAudioPending !== undefined) setTabAudioPending(Boolean(changes.tabAudioPending.newValue));
-        if (changes.availableUpdate !== undefined) setAvailableUpdate(changes.availableUpdate.newValue || null);
+      if (area !== "local") return;
+      if (changes.transcript && Array.isArray(changes.transcript.newValue)) {
+        setTranscriptLines(changes.transcript.newValue);
       }
+      if (changes.copilot_state?.newValue) {
+        const serialized = JSON.stringify(changes.copilot_state.newValue);
+        if (serialized !== lastCopilotStateJsonRef.current) {
+          lastCopilotStateJsonRef.current = serialized;
+          handleCopilotUpdate(changes.copilot_state.newValue);
+        }
+      }
+      if (changes.currentMeetingId) {
+        if (!changes.currentMeetingId.newValue && changes.currentMeetingId.oldValue) {
+          if (authTokenRef.current) setIsEnded(true);
+          else setMeetingId("");
+        } else if (changes.currentMeetingId.newValue) {
+          setIsEnded(false);
+          setMeetingDetected(false);
+          setMeetingId(changes.currentMeetingId.newValue);
+        }
+      }
+      if (changes.meetingTitle) {
+        setMeetingTitle(changes.meetingTitle.newValue || "Google Meet Session");
+      }
+      if (changes.meetingStartTime?.newValue) setMeetingStartTime(changes.meetingStartTime.newValue);
+      if ("authToken" in changes) {
+        const nextTok = changes.authToken.newValue || "";
+        setAuthToken(nextTok);
+        if (nextTok && !isJwtExpired(nextTok)) {
+          setAuthState("authenticated");
+        }
+      }
+      if (changes.authState?.newValue) setAuthState(changes.authState.newValue);
+      if (changes.backendStarting) setBackendStarting(!!changes.backendStarting.newValue);
+      if (changes.poweredBy?.newValue) setPoweredBy(changes.poweredBy.newValue);
+      if (changes.mm_consent_granted) setConsentGiven(Boolean(changes.mm_consent_granted.newValue));
+      if (changes.meetingDetected) setMeetingDetected(Boolean(changes.meetingDetected.newValue));
+      if (changes.ccUnavailable !== undefined) setCcUnavailable(Boolean(changes.ccUnavailable.newValue));
+      if (changes.tabAudioActive !== undefined) {
+        const active = Boolean(changes.tabAudioActive.newValue);
+        setTabAudioActive(active);
+        if (active) {
+          setErrorMessage((prev) => (prev.includes("toolbar icon") ? "" : prev));
+        }
+      }
+      if (changes.tabAudioPending !== undefined) setTabAudioPending(Boolean(changes.tabAudioPending.newValue));
+      if (changes.availableUpdate !== undefined) setAvailableUpdate(changes.availableUpdate.newValue || null);
+      if (changes.latestReleaseInfo !== undefined) setLatestRelease(changes.latestReleaseInfo.newValue || null);
     };
 
     try {
@@ -318,63 +535,7 @@ export function useCopilot() {
     // Fallback: Poll storage while visible because Chrome can throttle onChanged/onMessage in web-accessible iframes
     const syncFromStorage = () => {
       if (!isExtAlive()) return false;
-      return storageGet(["transcript", "copilot_state", "currentMeetingId", "meetingTitle", "authToken", "authState", "backendStarting", "poweredBy", "mm_consent_granted", "meetingDetected", "ccUnavailable", "tabAudioActive", "tabAudioPending", "availableUpdate"], (res: any) => {
-        if (res.transcript && Array.isArray(res.transcript)) {
-          setTranscriptLines(prev => {
-            if (prev.length === res.transcript.length) {
-              if (prev.length === 0) return prev;
-              const lastPrev = prev[prev.length - 1];
-              const lastRes = res.transcript[res.transcript.length - 1];
-              if (lastPrev?.text === lastRes?.text && lastPrev?.speaker === lastRes?.speaker && lastPrev?.timestamp === lastRes?.timestamp && lastPrev?.isFinal === lastRes?.isFinal && lastPrev?.utteranceId === lastRes?.utteranceId) {
-                return prev;
-              }
-            }
-            return res.transcript;
-          });
-        }
-        if (res.copilot_state) {
-          const serialized = JSON.stringify(res.copilot_state);
-          if (serialized !== lastCopilotStateJsonRef.current) {
-            lastCopilotStateJsonRef.current = serialized;
-            if (res.copilot_state.suggestions && Array.isArray(res.copilot_state.suggestions)) {
-              setSuggestions(res.copilot_state.suggestions);
-            }
-            if (res.copilot_state.next_questions && Array.isArray(res.copilot_state.next_questions)) {
-              setNextQuestions(res.copilot_state.next_questions);
-            } else if (res.copilot_state.next_question) {
-              setNextQuestions(Array.isArray(res.copilot_state.next_question) ? res.copilot_state.next_question : [String(res.copilot_state.next_question)]);
-            }
-            if (res.copilot_state.recap) setRecap(res.copilot_state.recap);
-            if (res.copilot_state.error || res.copilot_state.error_message) {
-              setErrorMessage(res.copilot_state.error || res.copilot_state.error_message);
-            } else {
-              setErrorMessage("");
-            }
-          }
-        } else {
-          lastCopilotStateJsonRef.current = "";
-        }
-        if (res.currentMeetingId) {
-          setMeetingId(res.currentMeetingId);
-          setIsEnded(false);
-          setMeetingDetected(false);
-        } else if (meetingIdRef.current) {
-          setIsEnded(true);
-        }
-        if (res.meetingTitle) setMeetingTitle(res.meetingTitle);
-        if (res.authToken !== undefined) setAuthToken(res.authToken || "");
-        if (res.authState) setAuthState(res.authState);
-        setBackendStarting(!!res.backendStarting);
-        if (res.poweredBy) setPoweredBy(res.poweredBy);
-        if (res.mm_consent_granted !== undefined) setConsentGiven(Boolean(res.mm_consent_granted));
-        if (!res.currentMeetingId && res.meetingDetected !== undefined) {
-          setMeetingDetected(Boolean(res.meetingDetected));
-        }
-        if (res.ccUnavailable !== undefined) setCcUnavailable(Boolean(res.ccUnavailable));
-        if (res.tabAudioActive !== undefined) setTabAudioActive(Boolean(res.tabAudioActive));
-        if (res.tabAudioPending !== undefined) setTabAudioPending(Boolean(res.tabAudioPending));
-        if (res.availableUpdate !== undefined) setAvailableUpdate(res.availableUpdate || null);
-      });
+      return storageGet(keys, applyStorageSnapshot);
     };
 
     const pollInterval = setInterval(() => {
@@ -385,8 +546,12 @@ export function useCopilot() {
     const onVisibilityChange = () => {
       if (typeof document !== "undefined" && !document.hidden) syncFromStorage();
     };
+    const onWindowFocus = () => syncFromStorage();
     if (typeof document !== "undefined") {
       document.addEventListener("visibilitychange", onVisibilityChange);
+    }
+    if (typeof window !== "undefined") {
+      window.addEventListener("focus", onWindowFocus);
     }
 
     return () => {
@@ -397,11 +562,14 @@ export function useCopilot() {
       if (typeof document !== "undefined") {
         document.removeEventListener("visibilitychange", onVisibilityChange);
       }
+      if (typeof window !== "undefined") {
+        window.removeEventListener("focus", onWindowFocus);
+      }
       clearInterval(pollInterval);
     };
   }, []);
 
-  // Ping Render server on extension mount to wake if idle/sleeping
+  // Ping Render server on extension mount and check lightly on visibility focus
   useEffect(() => {
     let pollTimer: ReturnType<typeof setInterval> | null = null;
     let isMounted = true;
@@ -415,12 +583,8 @@ export function useCopilot() {
             setBackendStarting(false);
             storageRemove(["backendStarting"]);
           }
-          if (pollTimer) {
-            clearInterval(pollTimer);
-            pollTimer = null;
-          }
-        } else {
-          if (isMounted) setBackendStarting(true);
+        } else if (isMounted) {
+          setBackendStarting(true);
         }
       } catch {
         if (isMounted) setBackendStarting(true);
@@ -428,7 +592,7 @@ export function useCopilot() {
     };
 
     wakeAndCheck();
-    pollTimer = setInterval(wakeAndCheck, 30000);
+    pollTimer = setInterval(wakeAndCheck, 60000);
 
     return () => {
       isMounted = false;
@@ -436,7 +600,7 @@ export function useCopilot() {
     };
   }, []);
 
-  // Proactively fetch active model preferences when authenticated
+  // Proactively fetch active model preferences when authenticated or tab regains focus
   useEffect(() => {
     if (!authToken) return;
     let isMounted = true;
@@ -453,14 +617,23 @@ export function useCopilot() {
               ext.storage.local.set({ poweredBy: data.active_label });
             }
           }
+        } else if (res.status === 401) {
+          sendRuntimeMessage({ type: "REPORT_401" });
         }
       } catch {}
     };
     fetchActiveEngine();
-    return () => { isMounted = false; };
+    const onVisible = () => {
+      if (document.visibilityState === "visible") fetchActiveEngine();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      isMounted = false;
+      document.removeEventListener("visibilitychange", onVisible);
+    };
   }, [authToken]);
 
-  const triggerAction = async (actionType: string) => {
+  const triggerAction = useCallback(async (actionType: string) => {
     const isEndAction = actionType === "REQUEST_END_MEETING" || actionType === "END_MEETING";
     if (isEndAction) {
       setIsEnding(true);
@@ -468,28 +641,32 @@ export function useCopilot() {
       setIsProcessing(true);
     }
 
-    // Safety timeout in case background script loses connection
+    // Allow enough headroom for Render free-tier cold start + LLM completion
     const safetyTimer = setTimeout(() => {
       if (isEndAction) setIsEnding(false);
       else setIsProcessing(false);
-    }, 25000);
+    }, 65000);
 
     try {
       if (isExtAlive() && ext?.runtime?.sendMessage) {
-        sendRuntimeMessage({ type: actionType, meetingId }, (res: any) => {
-          clearTimeout(safetyTimer);
-          if (isEndAction) {
-            setIsEnding(false);
-          } else {
-            setIsProcessing(false);
-            if (res?.error) {
-              setErrorMessage(res.error);
+        sendRuntimeMessage(
+          { type: actionType, meetingId },
+          (res: any) => {
+            clearTimeout(safetyTimer);
+            if (isEndAction) {
+              setIsEnding(false);
+            } else {
+              setIsProcessing(false);
+              if (res?.error) {
+                setErrorMessage(res.error);
+              }
+              if (res?.data) {
+                handleCopilotUpdate(res.data);
+              }
             }
-            if (res?.data) {
-              handleCopilotUpdate(res.data);
-            }
-          }
-        });
+          },
+          65000
+        );
       } else {
         clearTimeout(safetyTimer);
         if (isEndAction) setIsEnding(false);
@@ -500,7 +677,7 @@ export function useCopilot() {
       if (isEndAction) setIsEnding(false);
       else setIsProcessing(false);
     }
-  };
+  }, [meetingId]);
 
   const grantConsent = () => {
     setConsentGiven(true);
@@ -541,25 +718,96 @@ export function useCopilot() {
     setMeetingTitle("");
   };
 
+  const setTimedUpdateStatus = (text: string) => {
+    if (updateStatusTimerRef.current) {
+      clearTimeout(updateStatusTimerRef.current);
+      updateStatusTimerRef.current = null;
+    }
+    setUpdateStatusText(text);
+    if (text) {
+      updateStatusTimerRef.current = setTimeout(() => {
+        setUpdateStatusText("");
+        updateStatusTimerRef.current = null;
+      }, 6000);
+    }
+  };
+
+  const fetchUpdateFallback = async (currentVer: string): Promise<any> => {
+    try {
+      const res = await fetch(GITHUB_RELEASE_API, {
+        headers: { Accept: "application/vnd.github+json" },
+        cache: "no-store",
+      });
+      if (!res.ok) {
+        return {
+          ok: false,
+          version: currentVer,
+          error: res.status === 403 || res.status === 429 ? "Rate limited" : `GitHub API returned ${res.status}`,
+        };
+      }
+      const json = await res.json();
+      const rawTag = String(json?.tag_name || "").trim();
+      const version = rawTag.replace(/^v/i, "");
+      const assets = Array.isArray(json?.assets) ? json.assets : [];
+      const preferredRe = isFxBrowser ? /firefox.*\.zip$/i : /chrome.*\.zip$/i;
+      const preferred = assets.find((a: any) => preferredRe.test(a?.name || "") && a?.browser_download_url);
+      const anyZip = assets.find((a: any) => /\.zip$/i.test(a?.name || "") && a?.browser_download_url);
+      const releasePayload: ReleaseUpdateInfo = {
+        version,
+        tagName: rawTag || `v${version}`,
+        name: json?.name || rawTag || `v${version}`,
+        body: json?.body || "",
+        publishedAt: json?.published_at || "",
+        releaseUrl: json?.html_url || GITHUB_RELEASES_WEB,
+        downloadUrl: preferred?.browser_download_url || anyZip?.browser_download_url || json?.html_url || GITHUB_RELEASES_WEB,
+        currentVersion: currentVer,
+      };
+      if (version && currentVer && compareSemver(version, currentVer) > 0) {
+        return { ok: true, upToDate: false, version: currentVer, availableUpdate: releasePayload, latestRelease: releasePayload };
+      }
+      return { ok: true, upToDate: true, version: currentVer, availableUpdate: null, latestRelease: releasePayload };
+    } catch (err: any) {
+      return { ok: false, version: currentVer, error: String(err?.message || err || "Network error") };
+    }
+  };
+
   const checkForUpdates = (force = true, onFound?: () => void) => {
     if (checkingUpdate) return;
     setCheckingUpdate(true);
-    setUpdateStatusText("");
-    sendRuntimeMessage({ type: "CHECK_FOR_UPDATES", force }, (res: any) => {
+    setTimedUpdateStatus("");
+
+    const handleResult = (res: any) => {
       setCheckingUpdate(false);
       if (res?.version) setAppVersion(res.version);
+      if (res?.latestRelease) setLatestRelease(res.latestRelease);
+
       if (res?.availableUpdate) {
         setAvailableUpdate(res.availableUpdate);
+        setTimedUpdateStatus("");
         onFound?.();
       } else if (res?.upToDate) {
         setAvailableUpdate(null);
-        setUpdateStatusText("Up to date");
-        setTimeout(() => setUpdateStatusText(""), 4000);
-      } else if (res?.error) {
-        setUpdateStatusText("Check failed");
-        setTimeout(() => setUpdateStatusText(""), 4000);
+        setTimedUpdateStatus(`Up to date${res?.version ? ` · v${res.version}` : ""}`);
+      } else if (res?.suppressed && res?.latestVersion) {
+        setAvailableUpdate(null);
+        setTimedUpdateStatus(`v${res.latestVersion} skipped`);
+      } else {
+        setTimedUpdateStatus(res?.error ? "Check failed" : "Check unavailable");
       }
-    });
+    };
+
+    sendRuntimeMessage({ type: "CHECK_FOR_UPDATES", force }, async (res: any) => {
+      if (res && typeof res === "object") {
+        handleResult(res);
+        return;
+      }
+      // Fallback directly to GitHub API when worker is sleeping or extension context reloaded
+      const manifestVer = appVersion || (() => {
+        try { return ext?.runtime?.getManifest?.()?.version || "0.0.0"; } catch { return "0.0.0"; }
+      })();
+      const fallback = await fetchUpdateFallback(manifestVer);
+      handleResult(fallback);
+    }, 10000);
   };
 
   const dismissUpdate = (mode: "snooze" | "ignore", version?: string) => {
@@ -570,18 +818,88 @@ export function useCopilot() {
 
   const downloadUpdate = (url: string) => {
     if (!url) return;
+    openUrl(url);
+  };
+
+  const openUrl = useCallback((urlOrPath: string) => {
+    const targetUrl = urlOrPath.startsWith("http")
+      ? urlOrPath
+      : `${getWebUrl()}${urlOrPath.startsWith("/") ? "" : "/"}${urlOrPath}`;
     if (isExtAlive() && ext?.runtime?.sendMessage) {
-      sendRuntimeMessage({ type: "OPEN_TAB", url }, (res: any) => {
-        if (!res?.success) window.open(url, "_blank", "noopener,noreferrer");
+      sendRuntimeMessage({ type: "OPEN_TAB", url: targetUrl }, (res: any) => {
+        if (!res?.success) window.open(targetUrl, "_blank", "noopener,noreferrer");
       });
     } else {
-      window.open(url, "_blank", "noopener,noreferrer");
+      window.open(targetUrl, "_blank", "noopener,noreferrer");
     }
-  };
+  }, []);
+
+  const signOut = useCallback(async () => {
+    setAuthToken("");
+    setAuthState("anonymous");
+    setMeetingId("");
+    setIsEnded(false);
+    setMeetingDetected(false);
+    setTranscriptLines([]);
+    setSuggestions([]);
+    setNextQuestions([]);
+    setRecap("");
+    setErrorMessage("");
+    setMeetingTitle("Google Meet Session");
+    await new Promise<void>((resolve) => {
+      sendRuntimeMessage({ type: "SIGN_OUT" }, () => resolve(), 3000);
+    });
+    storageRemove(["authToken", "authRefreshToken", "currentMeetingId", "meetingTitle"]);
+    storageSet({ authState: "anonymous" });
+  }, []);
+
+  const setManualToken = useCallback(
+    async (rawToken: string): Promise<{ ok: boolean; error?: string }> => {
+      const clean = String(rawToken || "").trim().replace(/^Bearer\s+/i, "");
+      if (clean.split(".").length !== 3) {
+        return { ok: false, error: "Invalid JWT format. Copy the full token from the web page." };
+      }
+      if (isJwtExpired(clean)) {
+        return { ok: false, error: "This token is already expired. Sign in again to generate a fresh one." };
+      }
+      const res = await new Promise<any>((resolve) => {
+        sendRuntimeMessage({ type: "AUTH_TOKEN_UPDATED", token: clean }, resolve, 5000);
+      });
+      if (!res?.ok) {
+        storageSet({ authToken: clean, authState: "authenticated" });
+      }
+      setAuthToken(clean);
+      setAuthState("authenticated");
+      return { ok: true };
+    },
+    []
+  );
+
+  const refreshAuthSession = useCallback(async (): Promise<{ ok: boolean; state?: string }> => {
+    const res = await new Promise<any>((resolve) => {
+      sendRuntimeMessage({ type: "REFRESH_AUTH" }, resolve, 6000);
+    });
+    if (res?.ok) {
+      storageGet(["authToken", "authState"], (st) => {
+        if (st?.authToken) setAuthToken(st.authToken);
+        setAuthState(st?.authState || "authenticated");
+      });
+    } else if (res?.state) {
+      setAuthState(res.state);
+    }
+    return { ok: Boolean(res?.ok), state: res?.state };
+  }, []);
+
+  const syncMeetingState = useCallback(async () => {
+    await new Promise<void>((resolve) => {
+      sendRuntimeMessage({ type: "SYNC_MEETING_STATE" }, () => resolve(), 5000);
+    });
+  }, []);
 
   return {
     authToken,
     authState,
+    userProfile,
     backendStarting,
     meetingId,
     meetingTitle,
@@ -603,6 +921,7 @@ export function useCopilot() {
     appVersion,
     isFxBrowser,
     availableUpdate,
+    latestRelease,
     checkingUpdate,
     updateStatusText,
     grantConsent,
@@ -614,5 +933,10 @@ export function useCopilot() {
     checkForUpdates,
     dismissUpdate,
     downloadUpdate,
+    openUrl,
+    signOut,
+    setManualToken,
+    refreshAuthSession,
+    syncMeetingState,
   };
 }

@@ -15,10 +15,9 @@ export function NextQuestionAgent({ nextQuestions, isProcessing, onSendToIntelli
           <i className="ri-question-answer-fill text-sm" /> What to Ask
         </h3>
       </div>
-      <div className="mt-1 flex-1 flex flex-col gap-2 justify-center">
+      <div className="mt-1 flex-1 flex flex-col gap-2 justify-center min-w-0">
         {isProcessing ? (
-          <div className="relative cursor-not-allowed">
-            <div className="absolute inset-0 z-10"></div>
+          <div className="relative cursor-wait" aria-busy="true">
             <Skeleton lines={2} />
           </div>
         ) : nextQuestions?.length > 0 ? (

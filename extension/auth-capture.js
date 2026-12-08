@@ -1,10 +1,55 @@
 "use strict";
 
-// Last token we captured, to make the handshake idempotent (e.g. React StrictMode
-// double-effects, a duplicated tab, or the "Retry auto-connect" button re-posting
-// the same token). We still reply success so the page finishes connecting.
+// Last token/signout we processed, so React StrictMode double-effects or
+// duplicate retries stay idempotent while still replying to the page.
 let lastCaptured = { token: "", at: 0 };
+let lastSignOutAt = 0;
 const CAPTURE_DEDUP_MS = 2000;
+
+function getExtensionApi() {
+  if (typeof chrome !== "undefined" && chrome.runtime?.id && chrome.storage?.local) return chrome;
+  if (typeof browser !== "undefined" && browser.runtime?.id && browser.storage?.local) return browser;
+  return null;
+}
+
+function notifyBackground(msg) {
+  const api = getExtensionApi();
+  if (!api?.runtime?.sendMessage) return;
+  try {
+    const p = api.runtime.sendMessage(msg, () => {
+      void api.runtime?.lastError;
+    });
+    if (p && typeof p.catch === "function") p.catch(() => {});
+  } catch (e) {}
+}
+
+function writeStorage(data, cb) {
+  const api = getExtensionApi();
+  if (!api?.storage?.local) return;
+  try {
+    const maybePromise = api.storage.local.set(data, () => {
+      void api.runtime?.lastError;
+      if (cb) cb();
+    });
+    if (maybePromise && typeof maybePromise.then === "function") {
+      maybePromise.then(() => { if (cb) cb(); }).catch(() => {});
+    }
+  } catch (e) {}
+}
+
+function removeStorage(keys, cb) {
+  const api = getExtensionApi();
+  if (!api?.storage?.local) return;
+  try {
+    const maybePromise = api.storage.local.remove(keys, () => {
+      void api.runtime?.lastError;
+      if (cb) cb();
+    });
+    if (maybePromise && typeof maybePromise.then === "function") {
+      maybePromise.then(() => { if (cb) cb(); }).catch(() => {});
+    }
+  } catch (e) {}
+}
 
 window.addEventListener("message", (event) => {
   // Only accept messages from this same page's origin. This rejects spoofed
@@ -12,46 +57,55 @@ window.addEventListener("message", (event) => {
   if (event.source !== window || event.origin !== window.location.origin) return;
   if (!event.data || typeof event.data !== "object") return;
 
+  if (event.data.type === "MEETMAXXING_SIGN_OUT") {
+    const now = Date.now();
+    const replySignOut = () =>
+      window.postMessage({ type: "MEETMAXXING_SIGN_OUT_SUCCESS" }, window.location.origin);
+
+    if (now - lastSignOutAt < CAPTURE_DEDUP_MS) {
+      replySignOut();
+      return;
+    }
+    lastSignOutAt = now;
+    lastCaptured = { token: "", at: 0 };
+
+    removeStorage(["authToken", "authRefreshToken"], () => {
+      writeStorage({ authState: "anonymous" }, replySignOut);
+    });
+    notifyBackground({ type: "SIGN_OUT" });
+    return;
+  }
+
   if (event.data.type !== "MEETMAXXING_AUTH_TOKEN") return;
   if (typeof event.data.token !== "string" || !event.data.token) return;
 
-  const storage = (typeof chrome !== 'undefined' && chrome.storage?.local)
-    ? chrome.storage.local
-    : (typeof browser !== 'undefined' && browser.storage?.local ? browser.storage.local : null);
-
-  if (!storage) return;
+  if (!getExtensionApi()) return;
 
   const token = event.data.token;
+  const refreshToken = typeof event.data.refreshToken === "string" ? event.data.refreshToken : "";
   const now = Date.now();
   const isDuplicate = token === lastCaptured.token && (now - lastCaptured.at) < CAPTURE_DEDUP_MS;
 
-  const replySuccess = () => window.postMessage({ type: "MEETMAXXING_AUTH_SUCCESS" }, window.location.origin);
+  const replySuccess = () =>
+    window.postMessage({ type: "MEETMAXXING_AUTH_SUCCESS" }, window.location.origin);
 
-  // Idempotent: if we just wrote this exact token, acknowledge without rewriting.
+  // Idempotent: if we just wrote this exact token, still nudge background in case it slept.
   if (isDuplicate) {
+    notifyBackground({ type: "AUTH_TOKEN_UPDATED", token, refreshToken });
     replySuccess();
     return;
   }
   lastCaptured = { token, at: now };
 
-  const data = { authToken: token };
-  // also store refresh token if provided (for background.js to use)
-  if (typeof event.data.refreshToken === "string" && event.data.refreshToken) {
-    data.authRefreshToken = event.data.refreshToken;
+  const data = { authToken: token, authState: "authenticated" };
+  if (refreshToken) {
+    data.authRefreshToken = refreshToken;
   }
 
-  const onSet = replySuccess;
-
-  try {
-    if (typeof chrome !== 'undefined' && chrome.runtime?.id && chrome.storage?.local) {
-      chrome.storage.local.set(data, () => {
-        void chrome.runtime?.lastError;
-        onSet();
-      });
-    } else if (typeof browser !== 'undefined' && browser.storage?.local) {
-      browser.storage.local.set(data).then(onSet).catch(e => console.error(e));
-    }
-  } catch (e) {}
+  writeStorage(data, () => {
+    notifyBackground({ type: "AUTH_TOKEN_UPDATED", token, refreshToken });
+    replySuccess();
+  });
 });
 
 // Announce presence so the page can immediately handshake without race conditions

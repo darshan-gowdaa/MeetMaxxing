@@ -2,6 +2,7 @@ import { useState, useRef, useEffect, useCallback } from "react";
 import { getWebUrl, getBaseUrlBackend } from "../../config";
 import { M3eLoading } from "../atoms/M3eLoading";
 import { ChatBubble } from "../molecules/ChatBubble";
+import { copyToClipboard } from "../../lib/utils";
 
 // Browser API shim — extension runtime injects chrome or browser globally
 declare const chrome: any;
@@ -47,6 +48,7 @@ export function ContextAgent({
   const [availableFiles, setAvailableFiles] = useState<{ filename: string }[]>([]);
   const [selectedTargetFiles, setSelectedTargetFiles] = useState<string[]>([]);
   const [copiedIndex, setCopiedIndex] = useState<number | null>(null);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const feedRef = useRef<HTMLDivElement>(null);
   const [autoScroll, setAutoScroll] = useState(true);
   const chatEndRef = useRef<HTMLDivElement>(null);
@@ -55,6 +57,7 @@ export function ContextAgent({
   useEffect(() => {
     return () => {
       abortRef.current?.abort();
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
     };
   }, []);
 
@@ -127,7 +130,17 @@ export function ContextAgent({
   useEffect(() => { fetchFiles(); }, [fetchFiles, meetingId]);
 
   useEffect(() => {
-    if (pendingQuery) { setQuery(pendingQuery); inputRef.current?.focus(); clearPendingQuery?.(); }
+    if (pendingQuery) {
+      setQuery(pendingQuery);
+      requestAnimationFrame(() => {
+        if (inputRef.current) {
+          inputRef.current.focus();
+          inputRef.current.style.height = "auto";
+          inputRef.current.style.height = `${Math.min(inputRef.current.scrollHeight, 120)}px`;
+        }
+      });
+      clearPendingQuery?.();
+    }
   }, [pendingQuery, clearPendingQuery]);
 
   useEffect(() => {
@@ -176,7 +189,13 @@ export function ContextAgent({
         });
         if (res.status === 401) { errMsg = "Session expired."; anyFailed = true; break; }
         if (res.ok) uploaded.push(file.name);
-        else anyFailed = true;
+        else {
+          anyFailed = true;
+          try {
+            const errBody = await res.json();
+            if (errBody?.detail) errMsg = String(errBody.detail);
+          } catch {}
+        }
       } catch { anyFailed = true; }
     }
     if (uploaded.length) { await fetchFiles(); setSelectedTargetFiles((p) => Array.from(new Set([...p, ...uploaded]))); }
@@ -186,7 +205,7 @@ export function ContextAgent({
   };
 
   const submitQuery = async (text: string) => {
-    if (!text.trim()) return;
+    if (loadingChat || !text.trim()) return;
     setQuery("");
     if (inputRef.current) inputRef.current.style.height = "auto";
     setChatHistory((p) => [...p, { role: "user", content: text }]);
@@ -221,15 +240,16 @@ export function ContextAgent({
 
   return (
     <div className="flex-1 flex flex-col min-h-0 overflow-hidden bg-background">
-      <div className="flex flex-col flex-1 min-h-0 bg-background overflow-hidden">
+      <div className="relative flex flex-col flex-1 min-h-0 bg-background overflow-hidden">
 
         {/* Top bar */}
         <div className="px-3 py-2 flex items-center justify-between border-b border-border bg-background shrink-0 z-10">
           <div className="relative flex-1 max-w-[200px]">
             <button
+              type="button"
               ref={dropdownBtnRef}
               onClick={() => { setShowFileDropdown((v) => !v); if (!showFileDropdown) setFileSearch(""); }}
-              className="w-full bg-surface-container hover:bg-surface-container-high text-[13px] font-bold text-text rounded-full px-3 py-2 outline-none flex items-center gap-2 transition-colors border border-border shadow-sm"
+              className="w-full bg-surface-container hover:bg-surface-container-high text-[13px] font-bold text-text rounded-full px-3 py-2 outline-none flex items-center gap-2 transition-colors border border-border shadow-sm cursor-pointer"
             >
               <i className="ri-folder-open-line text-text-muted text-[14px]" />
               <span className="truncate text-left flex-1">{fileSelectorLabel}</span>
@@ -276,17 +296,27 @@ export function ContextAgent({
                 {selectedTargetFiles.length > 0 && (
                   <div className="px-3 py-2 border-t border-border flex items-center justify-between">
                     <span className="text-[11px] text-text-muted">{selectedTargetFiles.length} file{selectedTargetFiles.length > 1 ? "s" : ""} selected</span>
-                    <button onClick={() => setSelectedTargetFiles([])} className="text-[11px] text-text-muted hover:text-text underline transition-colors">Clear</button>
+                    <button type="button" onClick={() => setSelectedTargetFiles([])} className="text-[11px] text-text-muted hover:text-text underline transition-colors cursor-pointer">Clear</button>
                   </div>
                 )}
               </div>
             )}
           </div>
           <div className="flex items-center gap-1 shrink-0">
-            <button onClick={() => setChatHistory([])} title="Clear Chat" className="w-8 h-8 flex items-center justify-center rounded-full hover:bg-surface-container-high text-text-muted hover:text-text transition-colors active:opacity-80">
+            <button type="button" onClick={() => setChatHistory([])} aria-label="Clear Chat" title="Clear Chat" className="w-8 h-8 flex items-center justify-center rounded-full hover:bg-surface-container-high text-text-muted hover:text-text transition-colors active:opacity-80 cursor-pointer">
               <i className="ri-delete-bin-line text-[15px]" />
             </button>
-            <button onClick={() => window.open(`${getWebUrl()}/context`, "_blank")} title="Settings" className="w-8 h-8 flex items-center justify-center rounded-full hover:bg-surface-container-high text-text-muted hover:text-text transition-colors active:opacity-80">
+            <button type="button" onClick={() => {
+              const ext = extApi();
+              const url = `${getWebUrl()}/context`;
+              if (ext?.runtime?.id && ext.runtime.sendMessage) {
+                ext.runtime.sendMessage({ type: "OPEN_TAB", url }, (r: any) => {
+                  if (!r?.success) window.open(url, "_blank", "noopener,noreferrer");
+                });
+              } else {
+                window.open(url, "_blank", "noopener,noreferrer");
+              }
+            }} aria-label="Context Settings" title="Manage Context Documents" className="w-8 h-8 flex items-center justify-center rounded-full hover:bg-surface-container-high text-text-muted hover:text-text transition-colors active:opacity-80 cursor-pointer">
               <i className="ri-settings-3-line text-[15px]" />
             </button>
           </div>
@@ -311,7 +341,13 @@ export function ContextAgent({
               role={msg.role}
               content={msg.content}
               sources={msg.sources}
-              onCopy={() => { navigator.clipboard.writeText(msg.content); setCopiedIndex(i); setTimeout(() => setCopiedIndex(null), 2000); }}
+              onCopy={() =>
+                copyToClipboard(msg.content, () => {
+                  setCopiedIndex(i);
+                  if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+                  copyTimerRef.current = setTimeout(() => setCopiedIndex(null), 2000);
+                })
+              }
               copied={copiedIndex === i}
             />
           ))}
@@ -329,9 +365,11 @@ export function ContextAgent({
 
         {!autoScroll && (
           <button
+            type="button"
             onClick={() => { setAutoScroll(true); setTimeout(() => chatEndRef.current?.scrollIntoView({ behavior: "smooth" }), 50); }}
-            className="absolute bottom-20 left-1/2 -translate-x-1/2 w-8 h-8 bg-surface-container-highest text-text rounded-full shadow-lg flex items-center justify-center hover:brightness-110 active:opacity-80 z-20"
+            className="absolute bottom-20 left-1/2 -translate-x-1/2 w-8 h-8 bg-surface-container-highest text-text rounded-full shadow-lg flex items-center justify-center hover:brightness-110 active:opacity-80 z-20 cursor-pointer"
             title="Resume auto-scroll"
+            aria-label="Resume auto-scroll"
           >
             <i className="ri-arrow-down-line text-[16px]" />
           </button>
@@ -340,16 +378,29 @@ export function ContextAgent({
         {/* Input area */}
         <div className="p-2 bg-background shrink-0 z-20">
           {uploadError && (
-            <div className="flex items-center gap-1.5 text-on-risk-container text-[11px] font-medium mb-2 px-3 bg-risk-container py-1.5 rounded-[12px]">
-              <i className="ri-error-warning-line" /> {uploadError}
+            <div className="flex items-center justify-between gap-2 text-on-risk-container text-[11px] font-medium mb-2 px-3 bg-risk-container py-1.5 rounded-[12px]">
+              <span className="flex items-center gap-1.5 truncate">
+                <i className="ri-error-warning-line shrink-0" />
+                <span className="truncate">{uploadError}</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => setUploadError("")}
+                aria-label="Dismiss upload error"
+                className="shrink-0 opacity-75 hover:opacity-100 cursor-pointer"
+              >
+                <i className="ri-close-line text-sm" />
+              </button>
             </div>
           )}
           <div className="flex items-center gap-2 bg-surface-container-high rounded-[28px] p-2 focus-within:ring-2 focus-within:ring-primary/50 transition-all border border-border mx-1 mb-1 shadow-sm">
             <input type="file" multiple className="hidden" accept=".pdf,.docx,.txt" ref={fileInputRef} onChange={handleFileChange} />
             <button
+              type="button"
               onClick={() => fileInputRef.current?.click()}
               disabled={uploading}
-              className="w-8 h-8 rounded-full flex items-center justify-center text-text-muted hover:text-text hover:bg-surface-container-highest transition-colors shrink-0 active:opacity-80"
+              aria-label="Upload Context Document"
+              className="w-8 h-8 rounded-full flex items-center justify-center text-text-muted hover:text-text hover:bg-surface-container-highest transition-colors shrink-0 active:opacity-80 cursor-pointer"
               title="Upload Context Document"
             >
               {uploading ? <M3eLoading size="xs" className="text-text-muted" /> : <i className="ri-add-line text-[20px]" />}
@@ -358,17 +409,17 @@ export function ContextAgent({
               ref={inputRef}
               value={query}
               onChange={(e) => { setQuery(e.target.value); if (inputRef.current) inputRef.current.style.height = "auto"; e.target.style.height = `${Math.min(e.target.scrollHeight, 120)}px`; }}
-              onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submitQuery(query); } }}
+              onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); if (!loadingChat) submitQuery(query); } }}
               rows={1}
               placeholder="Ask about your documents"
               className="flex-1 bg-transparent border-none py-1.5 min-h-[24px] max-h-[120px] resize-none text-[13px] text-text outline-none placeholder:text-text-muted custom-scrollbar"
             />
             {loadingChat ? (
-              <button onClick={() => abortRef.current?.abort()} className="w-8 h-8 rounded-full flex items-center justify-center text-on-risk-container bg-risk-container hover:brightness-110 transition-colors shrink-0 active:opacity-80" title="Stop generating">
+              <button type="button" onClick={() => abortRef.current?.abort()} aria-label="Stop generating" className="w-8 h-8 rounded-full flex items-center justify-center text-on-risk-container bg-risk-container hover:brightness-110 transition-colors shrink-0 active:opacity-80 cursor-pointer" title="Stop generating">
                 <i className="ri-stop-circle-line text-[18px]" />
               </button>
             ) : (
-              <button onClick={() => submitQuery(query)} disabled={!query.trim() || loadingChat} className="w-8 h-8 rounded-full flex items-center justify-center text-on-primary bg-primary hover:brightness-110 disabled:opacity-30 transition-colors shrink-0 active:opacity-80">
+              <button type="button" onClick={() => submitQuery(query)} disabled={!query.trim() || loadingChat} aria-label="Send message" className="w-8 h-8 rounded-full flex items-center justify-center text-on-primary bg-primary hover:brightness-110 disabled:opacity-30 transition-colors shrink-0 active:opacity-80 cursor-pointer">
                 <i className="ri-arrow-right-line text-[18px]" />
               </button>
             )}

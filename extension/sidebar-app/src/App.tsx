@@ -14,13 +14,49 @@ import { UpdatePrompt } from "./components/organisms/UpdateDialog";
 
 export default function App() {
   const {
-    authToken, authState, backendStarting, meetingId, meetingTitle, isEnded, transcriptLines, suggestions,
-    nextQuestions, recap, errorMessage, isProcessing, isEnding, poweredBy, elapsedTime,
-    consentGiven, meetingDetected, ccUnavailable, tabAudioActive, tabAudioPending,
-    appVersion, isFxBrowser, availableUpdate, checkingUpdate, updateStatusText,
-    grantConsent, toggleTabAudio, triggerAction, clearTranscript, clearError, resetMeeting,
-    checkForUpdates, dismissUpdate, downloadUpdate,
+    authToken,
+    authState,
+    userProfile,
+    backendStarting,
+    meetingId,
+    meetingTitle,
+    isEnded,
+    transcriptLines,
+    suggestions,
+    nextQuestions,
+    recap,
+    errorMessage,
+    isProcessing,
+    isEnding,
+    poweredBy,
+    elapsedTime,
+    consentGiven,
+    meetingDetected,
+    ccUnavailable,
+    tabAudioActive,
+    tabAudioPending,
+    appVersion,
+    isFxBrowser,
+    availableUpdate,
+    latestRelease,
+    checkingUpdate,
+    updateStatusText,
+    grantConsent,
+    toggleTabAudio,
+    triggerAction,
+    clearTranscript,
+    clearError,
+    resetMeeting,
+    checkForUpdates,
+    dismissUpdate,
+    downloadUpdate,
+    openUrl,
+    signOut,
+    setManualToken,
+    refreshAuthSession,
+    syncMeetingState,
   } = useCopilot();
+
   const [updateDialogOpen, setUpdateDialogOpen] = useState(false);
 
   const [activeTab, setActiveTab] = useState<"live" | "transcript" | "rag" | "recap">(() =>
@@ -40,7 +76,7 @@ export default function App() {
     else if (provider.includes("perplexity")) connectingStr = "Connecting to Perplexity...";
     else if (provider.includes("gemini")) connectingStr = "Connecting to Gemini API...";
     else if (poweredBy && !provider.includes("error")) connectingStr = `Connecting to ${poweredBy}...`;
-    
+
     return [
       connectingStr,
       "Analyzing context…",
@@ -55,13 +91,31 @@ export default function App() {
     if (isProcessing) {
       setInsightLabelIdx(0);
       intervalRef.current = setInterval(() => setInsightLabelIdx((p) => (p + 1) % 6), 1100);
-    } else {
-      if (intervalRef.current) { clearInterval(intervalRef.current); intervalRef.current = null; }
+    } else if (intervalRef.current) {
+      clearInterval(intervalRef.current);
+      intervalRef.current = null;
     }
-    return () => { if (intervalRef.current) clearInterval(intervalRef.current); };
+    return () => {
+      if (intervalRef.current) clearInterval(intervalRef.current);
+    };
   }, [isProcessing]);
 
-  useEffect(() => { localStorage.setItem("meetmaxxing_activeTab", activeTab); }, [activeTab]);
+  useEffect(() => {
+    localStorage.setItem("meetmaxxing_activeTab", activeTab);
+  }, [activeTab]);
+
+  // Keep hasNewContext accurate when transcript is cleared or auto-updates arrive
+  useEffect(() => {
+    if (transcriptLines.length === 0) {
+      setLastInsightsCount(0);
+    }
+  }, [transcriptLines.length]);
+
+  useEffect(() => {
+    if (suggestions.length > 0 || recap || nextQuestions.length > 0) {
+      setLastInsightsCount((prev) => Math.max(prev, transcriptLines.length));
+    }
+  }, [suggestions.length, recap, nextQuestions.length, transcriptLines.length]);
 
   const lastTriggerRef = useRef(0);
   const handleRef = useRef(() => {});
@@ -72,13 +126,24 @@ export default function App() {
     triggerAction("GENERATE_INSIGHTS");
     setLastInsightsCount(transcriptLines.length);
   }, [isProcessing, isEnding, triggerAction, transcriptLines.length]);
-  useEffect(() => { handleRef.current = handleGenerateInsights; }, [handleGenerateInsights]);
+  useEffect(() => {
+    handleRef.current = handleGenerateInsights;
+  }, [handleGenerateInsights]);
 
   const clearPendingQuery = useCallback(() => setPendingQuery(""), []);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && !isProcessing && !isEnding && meetingId && !isEnded && activeTab === "live")
+      if (
+        (e.ctrlKey || e.metaKey) &&
+        e.key === "Enter" &&
+        !isProcessing &&
+        !isEnding &&
+        meetingId &&
+        !isEnded &&
+        (activeTab === "live" || activeTab === "recap")
+      ) {
         handleRef.current();
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -88,37 +153,57 @@ export default function App() {
 
   const GenerateButton = () => (
     <button
+      type="button"
       onClick={handleGenerateInsights}
       disabled={isProcessing || isEnding}
-      className={`flex items-center justify-center gap-2 w-full bg-primary text-on-primary font-bold py-3 rounded-full shadow hover:shadow-md transition-all duration-300 mt-1 mb-2 relative overflow-hidden group ${isProcessing ? 'opacity-90 cursor-wait' : isEnding ? 'opacity-60 cursor-not-allowed' : ''}`}
+      className={`flex items-center justify-center gap-2 w-full px-4 bg-primary text-on-primary font-bold py-3 rounded-full shadow hover:shadow-md transition-all duration-300 mt-1 mb-2 relative overflow-hidden group cursor-pointer ${
+        isProcessing ? "opacity-90 cursor-wait" : isEnding ? "opacity-60 cursor-not-allowed" : ""
+      }`}
     >
-      {hasNewContext && !isProcessing && <span className="absolute top-2 right-2 w-2 h-2 bg-risk rounded-full animate-pulse" />}
+      {hasNewContext && !isProcessing && (
+        <span className="absolute top-2 right-2.5 w-2 h-2 bg-risk rounded-full animate-pulse" />
+      )}
       {isProcessing ? (
-        <span className="flex items-center gap-2">
-          <M3eLoading size="xs" className="text-on-primary" />
-          <span className="transition-all duration-500 font-medium tracking-wide">{getDynamicLabels()[insightLabelIdx]}</span>
+        <span className="flex items-center gap-2 min-w-0">
+          <M3eLoading size="xs" className="text-on-primary shrink-0" />
+          <span className="truncate font-medium tracking-wide">{getDynamicLabels()[insightLabelIdx]}</span>
         </span>
       ) : (
-        <><i className="ri-sparkling-fill text-[15px] group-hover:animate-pulse" /> Generate AI Insights <span className="text-[9px] opacity-70 ml-1">(Ctrl+Enter)</span></>
+        <span className="flex items-center gap-1.5 min-w-0 truncate">
+          <i className="ri-sparkling-fill text-[15px] group-hover:animate-pulse shrink-0" />
+          <span className="truncate">Generate AI Insights</span>
+          <span className="text-[9px] opacity-75 shrink-0">(Ctrl+Enter)</span>
+        </span>
       )}
     </button>
   );
 
-  const tabBtn = (tab: typeof activeTab, icon: string, label: string) => (
-    <button
-      onClick={() => setActiveTab(tab)}
-      className={`flex-1 py-1.5 text-[11px] font-bold rounded-full transition-all duration-300 ${activeTab === tab ? "bg-primary-container text-on-primary-container shadow-sm" : "text-text-muted hover:text-text hover:bg-surface-container-high active:opacity-80"}`}
-    >
-      <i className={`${icon} mr-1`} />{label}
-    </button>
-  );
+  const tabBtn = (tab: typeof activeTab, icon: string, label: string) => {
+    const selected = activeTab === tab;
+    return (
+      <button
+        type="button"
+        role="tab"
+        aria-selected={selected}
+        onClick={() => setActiveTab(tab)}
+        className={`flex-1 py-1.5 text-[11px] font-bold rounded-full transition-all duration-200 cursor-pointer ${
+          selected
+            ? "bg-primary-container text-on-primary-container shadow-sm"
+            : "text-text-muted hover:text-text hover:bg-surface-container-high active:opacity-80"
+        }`}
+      >
+        <i className={`${icon} mr-1`} />
+        {label}
+      </button>
+    );
+  };
 
   const ColdStartBanner = () => (
-    <div className="mx-3 mt-2 mb-1 px-4 py-3 rounded-[24px] bg-surface-container border border-border flex items-center gap-3 shadow-sm">
+    <div className="mx-3 mt-1.5 mb-1 px-3.5 py-2.5 rounded-[20px] bg-surface-container border border-border flex items-center gap-3 shadow-sm shrink-0">
       <M3eLoading size="xs" className="text-primary shrink-0" />
       <div className="flex flex-col min-w-0">
-        <span className="text-[13px] font-bold text-text">Backend is starting up</span>
-        <span className="text-[11px] text-text-muted">This can take up to a minute. We'll reconnect automatically.</span>
+        <span className="text-[12.5px] font-bold text-text">Backend is starting up</span>
+        <span className="text-[11px] text-text-muted">This can take up to a minute. Reconnecting automatically.</span>
       </div>
     </div>
   );
@@ -130,9 +215,22 @@ export default function App() {
     </div>
   );
 
+  const handleUpdateButtonClick = () => {
+    if (availableUpdate) {
+      setUpdateDialogOpen(true);
+      return;
+    }
+    checkForUpdates(true, () => setUpdateDialogOpen(true));
+  };
+
+  const showLoading = !authToken && authState === "loading";
+  const showExpired = !authToken && authState === "expired";
+
   return (
     <>
       <Header
+        authToken={authToken}
+        userProfile={userProfile}
         meetingId={meetingId}
         isEnded={isEnded}
         elapsedTime={elapsedTime}
@@ -141,47 +239,113 @@ export default function App() {
         poweredBy={poweredBy}
         availableUpdate={availableUpdate}
         onOpenUpdate={() => setUpdateDialogOpen(true)}
+        onSignOut={signOut}
+        onOpenUrl={openUrl}
       />
+
       <UpdatePrompt
         update={availableUpdate}
+        latestRelease={latestRelease}
         appVersion={appVersion}
         isFxBrowser={isFxBrowser}
+        isAuthenticated={Boolean(authToken)}
         isInMeeting={Boolean(meetingId && !isEnded)}
+        updateStatusText={updateStatusText}
         onDownload={downloadUpdate}
         onDismiss={dismissUpdate}
         dialogOpen={updateDialogOpen}
         setDialogOpen={setUpdateDialogOpen}
       />
+
       {backendStarting && ColdStartBanner()}
-      {authState === "loading" ? (
+
+      {showLoading ? (
         <main className="flex-1 flex flex-col min-h-0">{LoadingState()}</main>
-      ) : authState === "expired" ? (
-        <main className="flex-1 flex flex-col min-h-0"><ExpiredState /></main>
+      ) : showExpired ? (
+        <main className="flex-1 flex flex-col min-h-0">
+          <ExpiredState
+            onOpenUrl={openUrl}
+            onRefreshSession={refreshAuthSession}
+            onSignOut={signOut}
+          />
+        </main>
       ) : !authToken ? (
-        <main><LoginPrompt /></main>
+        <main className="flex-1 flex flex-col min-h-0">
+          <LoginPrompt
+            onOpenUrl={openUrl}
+            onRefreshSession={refreshAuthSession}
+            onManualToken={setManualToken}
+          />
+        </main>
       ) : !meetingId ? (
-        <main><IdleState poweredBy={poweredBy} consentGiven={consentGiven} meetingDetected={meetingDetected} onGrantConsent={grantConsent} /></main>
+        <main className="flex-1 flex flex-col min-h-0">
+          <IdleState
+            poweredBy={poweredBy}
+            consentGiven={consentGiven}
+            meetingDetected={meetingDetected}
+            userEmail={userProfile?.email}
+            onGrantConsent={grantConsent}
+            onSyncMeeting={syncMeetingState}
+            onOpenUrl={openUrl}
+            onSignOut={signOut}
+          />
+        </main>
       ) : isEnded ? (
-        <main><EndedState meetingId={meetingId} meetingTitle={meetingTitle} onReset={resetMeeting} /></main>
+        <main className="flex-1 flex flex-col min-h-0">
+          <EndedState
+            meetingId={meetingId}
+            meetingTitle={meetingTitle}
+            onReset={resetMeeting}
+            onOpenUrl={openUrl}
+          />
+        </main>
       ) : (
         <main className="flex-1 flex flex-col min-h-0 overflow-hidden">
-          <div id="active-state" className="state-container flex-1 flex flex-col min-h-0 overflow-hidden px-3 pt-3">
-            <div className="flex bg-surface-container p-1.5 rounded-full border border-border shrink-0 sticky top-0 z-10 mb-3 shadow-sm">
+          <div id="active-state" className="state-container flex-1 flex flex-col min-h-0 overflow-hidden px-3 pt-2">
+            <div
+              role="tablist"
+              aria-label="Copilot sections"
+              className="flex bg-surface-container p-1 rounded-full border border-border shrink-0 sticky top-0 z-10 mb-2.5 shadow-sm"
+            >
               {tabBtn("live", "ri-sparkling-fill", "Copilot")}
               {tabBtn("rag", "ri-robot-2-fill", "Chat")}
               {tabBtn("recap", "ri-article-fill", "Recap")}
               {tabBtn("transcript", "ri-chat-voice-fill", "Feed")}
             </div>
-            <ErrorBanner errorMessage={errorMessage} clearError={clearError} />
-            <div className={activeTab === "live" ? "flex flex-col gap-2 flex-1 overflow-y-auto custom-scrollbar min-h-0 pr-1 pb-2" : "hidden"}>
+            <ErrorBanner errorMessage={errorMessage} clearError={clearError} openUrl={openUrl} />
+            <div
+              className={
+                activeTab === "live"
+                  ? "flex flex-col gap-2 flex-1 overflow-y-auto custom-scrollbar min-h-0 pr-1 pb-2"
+                  : "hidden"
+              }
+            >
               {GenerateButton()}
               <SuggestionAgent suggestions={suggestions} isProcessing={isProcessing} />
-              <NextQuestionAgent nextQuestions={nextQuestions} isProcessing={isProcessing} onSendToIntelliAgent={(q) => { setActiveTab("rag"); setPendingQuery(q); }} />
+              <NextQuestionAgent
+                nextQuestions={nextQuestions}
+                isProcessing={isProcessing}
+                onSendToIntelliAgent={(q) => {
+                  setActiveTab("rag");
+                  setPendingQuery(q);
+                }}
+              />
             </div>
             <div className={activeTab === "rag" ? "flex flex-col flex-1 min-h-0" : "hidden"}>
-              <ContextAgent meetingId={meetingId} authToken={authToken} pendingQuery={pendingQuery} clearPendingQuery={clearPendingQuery} />
+              <ContextAgent
+                meetingId={meetingId}
+                authToken={authToken}
+                pendingQuery={pendingQuery}
+                clearPendingQuery={clearPendingQuery}
+              />
             </div>
-            <div className={activeTab === "recap" ? "flex flex-col gap-2 flex-1 overflow-y-auto custom-scrollbar min-h-0 pr-1 pb-2" : "hidden"}>
+            <div
+              className={
+                activeTab === "recap"
+                  ? "flex flex-col gap-2 flex-1 overflow-y-auto custom-scrollbar min-h-0 pr-1 pb-2"
+                  : "hidden"
+              }
+            >
               {GenerateButton()}
               <RecapAgent recap={recap} isProcessing={isProcessing} />
             </div>
@@ -193,20 +357,23 @@ export default function App() {
                 ccUnavailable={ccUnavailable}
                 tabAudioActive={tabAudioActive}
                 tabAudioPending={tabAudioPending}
+                isFxBrowser={isFxBrowser}
                 onToggleTabAudio={toggleTabAudio}
               />
             </div>
           </div>
         </main>
       )}
-      <Footer meetingId={meetingId} isEnded={isEnded} poweredBy={poweredBy} />
-      <div className="mx-3 mb-2 px-3 py-1 flex items-center justify-between text-[10px] text-text-muted shrink-0">
+
+      <Footer meetingId={meetingId} isEnded={isEnded} openUrl={openUrl} />
+
+      <div className="mx-3 mb-2 px-2.5 py-0.5 flex items-center justify-between text-[10px] text-text-muted shrink-0">
         <span className="font-mono">{appVersion ? `v${appVersion} · ` : ""}Alt+M toggle</span>
         <M3eButton
           variant="text"
           size="extra-small"
           disabled={checkingUpdate}
-          onClick={() => checkForUpdates(true, () => setUpdateDialogOpen(true))}
+          onClick={handleUpdateButtonClick}
         >
           {checkingUpdate
             ? "Checking..."
