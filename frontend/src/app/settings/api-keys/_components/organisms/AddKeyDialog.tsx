@@ -227,6 +227,11 @@ export function AddKeyDialog({
     testAbortRef.current?.abort();
     const ctrl = new AbortController();
     testAbortRef.current = ctrl;
+    let timedOut = false;
+    const timeoutId = setTimeout(() => {
+      timedOut = true;
+      ctrl.abort();
+    }, 20000);
     setTesting(true);
     setVerifiedInBrowser(false);
     discoveredModelsRef.current = [];
@@ -247,7 +252,7 @@ export function AddKeyDialog({
       });
 
       const data = await res.json().catch(() => ({}));
-      if (ctrl.signal.aborted || !mountedRef.current || keyValueRef.current.trim() !== trimmedKey) {
+      if ((ctrl.signal.aborted && !timedOut) || !mountedRef.current || keyValueRef.current.trim() !== trimmedKey) {
         return;
       }
 
@@ -292,6 +297,13 @@ export function AddKeyDialog({
               }
             }
           } catch {}
+          if (provider.id === "google" && discoveredModelsRef.current.length === 0) {
+            const browserResult = await verifyGoogleKeyInBrowser(trimmedKey, ctrl.signal);
+            if (browserResult.discovered_models?.length) {
+              discoveredModelsRef.current = browserResult.discovered_models;
+              liveModels = browserResult.models;
+            }
+          }
         }
 
         if (ctrl.signal.aborted || !mountedRef.current || keyValueRef.current.trim() !== trimmedKey) {
@@ -326,15 +338,18 @@ export function AddKeyDialog({
         showMessage(errMsg, { variant: "error", duration: 6000 });
       }
     } catch (err: unknown) {
-      if (ctrl.signal.aborted || !mountedRef.current) return;
-      const errMsg = toUserError(err, "Couldn't reach the service to check your key.");
+      if ((ctrl.signal.aborted && !timedOut) || !mountedRef.current) return;
+      const errMsg = timedOut
+        ? "Verification took too long. Please try again in a moment."
+        : toUserError(err, "Couldn't reach the service to check your key.");
       setTestResult({
         valid: false,
         error_message: errMsg,
       });
       showMessage(errMsg, { variant: "error" });
     } finally {
-      if (mountedRef.current && !ctrl.signal.aborted) {
+      clearTimeout(timeoutId);
+      if (mountedRef.current && testAbortRef.current === ctrl) {
         setTesting(false);
       }
     }

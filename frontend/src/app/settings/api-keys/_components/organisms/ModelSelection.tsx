@@ -116,15 +116,37 @@ export function ModelSelection({
     return () => ctrl.abort();
   }, [userId]);
 
+  const activeKeyForSelectedProvider = useMemo(
+    () =>
+      keys.find(
+        (k) =>
+          k.provider_id === selectedProvider &&
+          k.is_default_for_provider &&
+          k.status !== "invalid"
+      ) ||
+      keys.find((k) => k.provider_id === selectedProvider && k.status !== "invalid") ||
+      null,
+    [keys, selectedProvider]
+  );
+
+  const activeKeySig = activeKeyForSelectedProvider
+    ? `${activeKeyForSelectedProvider.id}:${activeKeyForSelectedProvider.status}`
+    : "none";
+
   // Fetch + ping live callable models ranked by intelligence for the active provider
   const fetchProviderModels = useCallback(
     async (providerId: string, refresh = false) => {
-      if (!userId || !providerId) return;
+      if (!userId || !providerId) {
+        setLoadingModels(false);
+        return;
+      }
       const hasKey = keysRef.current.some(
         (k) => k.provider_id === providerId && k.status !== "invalid"
       );
       if (!hasKey) {
+        modelsAbortRef.current?.abort();
         setModelFetchError("");
+        setLoadingModels(false);
         return;
       }
 
@@ -132,6 +154,11 @@ export function ModelSelection({
       const ctrl = new AbortController();
       modelsAbortRef.current = ctrl;
       const seq = ++modelsReqSeqRef.current;
+      let timedOut = false;
+      const timeoutId = setTimeout(() => {
+        timedOut = true;
+        ctrl.abort();
+      }, 16000);
 
       setLoadingModels(true);
       setModelFetchError("");
@@ -140,7 +167,7 @@ export function ModelSelection({
         const res = await authFetch(`/api-keys/${providerId}/models${qs}`, {
           signal: ctrl.signal,
         });
-        if (ctrl.signal.aborted || seq !== modelsReqSeqRef.current) return;
+        if ((ctrl.signal.aborted && !timedOut) || seq !== modelsReqSeqRef.current) return;
         const data = await res.json().catch(() => ({}));
         if (!res.ok) {
           throw new Error(
@@ -177,11 +204,13 @@ export function ModelSelection({
           );
         }
       } catch (err: unknown) {
-        if (ctrl.signal.aborted || seq !== modelsReqSeqRef.current) return;
-        const msg = toUserError(
-          err,
-          "Couldn't verify live models from this provider right now."
-        );
+        if ((ctrl.signal.aborted && !timedOut) || seq !== modelsReqSeqRef.current) return;
+        const msg = timedOut
+          ? "Verification timed out. Click Ping & Refresh to try again."
+          : toUserError(
+              err,
+              "Couldn't verify live models from this provider right now."
+            );
         setModelFetchError(msg);
         showMessage(msg, {
           variant: "error",
@@ -191,7 +220,8 @@ export function ModelSelection({
           },
         });
       } finally {
-        if (seq === modelsReqSeqRef.current && !ctrl.signal.aborted) {
+        clearTimeout(timeoutId);
+        if (seq === modelsReqSeqRef.current) {
           setLoadingModels(false);
         }
       }
@@ -200,26 +230,15 @@ export function ModelSelection({
   );
 
   useEffect(() => {
-    if (selectedProvider && userId) {
+    if (selectedProvider && userId && activeKeySig !== "none") {
       void fetchProviderModels(selectedProvider);
+    } else {
+      setLoadingModels(false);
     }
     return () => {
       modelsAbortRef.current?.abort();
     };
-  }, [selectedProvider, userId, keys, fetchProviderModels]);
-
-  const activeKeyForSelectedProvider = useMemo(
-    () =>
-      keys.find(
-        (k) =>
-          k.provider_id === selectedProvider &&
-          k.is_default_for_provider &&
-          k.status !== "invalid"
-      ) ||
-      keys.find((k) => k.provider_id === selectedProvider && k.status !== "invalid") ||
-      null,
-    [keys, selectedProvider]
-  );
+  }, [selectedProvider, userId, activeKeySig, fetchProviderModels]);
 
   const hasAnyUsableKey = useMemo(
     () => keys.some((k) => k.status !== "invalid"),
