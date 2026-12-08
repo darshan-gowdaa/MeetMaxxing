@@ -16,6 +16,7 @@ import { broadcastExtensionKeySync, toUserError } from "@/lib/errors";
 import { useAuth } from "@/lib/auth-context";
 import { useSnackbar } from "@/components/providers/SnackbarProvider";
 import { M3Select } from "@/components/atoms/M3Select";
+import { Md3LoadingIndicator } from "@/components/atoms/Md3Loading";
 
 const PROVIDER_NAMES: Record<string, string> = {
   google: "Google Gemini",
@@ -625,7 +626,11 @@ export function ModelSelection({
                       className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-primary hover:underline disabled:opacity-60"
                       title="Ping all available models to verify working ones"
                     >
-                      <RiRefreshLine className={`w-3.5 h-3.5 ${loadingModels ? "animate-spin" : ""}`} />
+                      {loadingModels ? (
+                        <Md3LoadingIndicator size="xs" className="text-primary" />
+                      ) : (
+                        <RiRefreshLine className="w-3.5 h-3.5" />
+                      )}
                       <span>{loadingModels ? "Refreshing..." : "Ping & Refresh"}</span>
                     </button>
                   </div>
