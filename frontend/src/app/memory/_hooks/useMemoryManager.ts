@@ -57,7 +57,7 @@ export function useMemoryManager() {
         if (!ctrl.signal.aborted) setLoadingSuggestions(false);
       });
     return () => ctrl.abort();
-  }, [authLoading, session?.user?.id]);
+  }, [authLoading, session?.access_token, session?.user?.id]);
 
   useEffect(() => () => queryAbortRef.current?.abort(), []);
 

@@ -1,7 +1,8 @@
+import { memo } from "react";
 import type { TranscriptChunk } from "../../types";
 
 /** Single transcript line with speaker avatar and timestamp */
-export function TranscriptLine({ line }: { line: TranscriptChunk }) {
+export const TranscriptLine = memo(function TranscriptLine({ line }: { line: TranscriptChunk }) {
   const isYou = line.speaker === "You";
   const isInterim = line.isFinal === false;
   return (
@@ -27,4 +28,4 @@ export function TranscriptLine({ line }: { line: TranscriptChunk }) {
       <span className="text-[13px] text-text leading-relaxed break-words pl-6">{line.text}</span>
     </div>
   );
-}
+});

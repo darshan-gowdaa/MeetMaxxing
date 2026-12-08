@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback } from "react";
+import { lazy, Suspense, useState, useEffect, useRef, useCallback } from "react";
 import { M3eButton } from "@m3e/react/button";
 import { useCopilot } from "./hooks/useCopilot";
 import { Header, Footer, ErrorBanner } from "./components/skeleton/Layout";
@@ -6,12 +6,13 @@ import { IdleState, EndedState, ExpiredState, MissingKeyPrompt } from "./compone
 import { LoginPrompt } from "./components/skeleton/LoginPrompt";
 import { normalizeEngineDisplay } from "./utils/errors";
 import { M3eLoading } from "./components/atoms/M3eLoading";
-import { LiveTranscript } from "./components/organisms/LiveTranscript";
 import { SuggestionAgent } from "./components/organisms/SuggestionAgent";
 import { NextQuestionAgent } from "./components/organisms/NextQuestionAgent";
 import { RecapAgent } from "./components/organisms/RecapAgent";
-import { ContextAgent } from "./components/organisms/ContextAgent";
 import { UpdatePrompt } from "./components/organisms/UpdateDialog";
+
+const LiveTranscript = lazy(() => import("./components/organisms/LiveTranscript").then((module) => ({ default: module.LiveTranscript })));
+const ContextAgent = lazy(() => import("./components/organisms/ContextAgent").then((module) => ({ default: module.ContextAgent })));
 
 export default function App() {
   const {
@@ -338,12 +339,12 @@ export default function App() {
               />
             </div>
             <div className={activeTab === "rag" ? "flex flex-col flex-1 min-h-0" : "hidden"}>
-              <ContextAgent
+              <Suspense fallback={<div className="flex-1 min-h-0" aria-busy="true" />}><ContextAgent
                 meetingId={meetingId}
                 authToken={authToken}
                 pendingQuery={pendingQuery}
                 clearPendingQuery={clearPendingQuery}
-              />
+              /></Suspense>
             </div>
             <div
               className={
@@ -356,7 +357,7 @@ export default function App() {
               <RecapAgent recap={recap} isProcessing={isProcessing} />
             </div>
             <div className={activeTab === "transcript" ? "flex flex-col flex-1 min-h-0" : "hidden"}>
-              <LiveTranscript
+              <Suspense fallback={<div className="flex-1 min-h-0" aria-busy="true" />}><LiveTranscript
                 transcriptLines={transcriptLines}
                 onClear={clearTranscript}
                 meetingTitle={meetingTitle}
@@ -365,7 +366,7 @@ export default function App() {
                 tabAudioPending={tabAudioPending}
                 isFxBrowser={isFxBrowser}
                 onToggleTabAudio={toggleTabAudio}
-              />
+              /></Suspense>
             </div>
           </div>
         </main>

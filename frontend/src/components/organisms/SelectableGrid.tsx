@@ -120,7 +120,7 @@ export function SelectableGrid<T>({
 
       <div className="flex flex-col gap-8">
         {loading ? (
-          <GridSkeleton count={skeletonCount} />
+          <GridSkeleton count={skeletonCount} gridClassName={gridClassName || (compact ? "grid grid-cols-1 md:grid-cols-2 gap-3" : undefined)} showGroup={!groupBy} compact={compact} />
         ) : items.length === 0 && emptyState ? (
           emptyState
         ) : (

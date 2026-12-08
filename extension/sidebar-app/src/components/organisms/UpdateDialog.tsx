@@ -215,12 +215,12 @@ export function UpdatePrompt({
 
         <div className="flex flex-col gap-2.5 text-left py-1">
           <div className="rounded-[18px] bg-surface-container border border-border p-3 max-h-[220px] overflow-y-auto custom-scrollbar">
-            <MarkdownView className="changelog-markdown">
+            {dialogOpen && <MarkdownView className="changelog-markdown">
               {activeRelease?.body?.trim() ||
                 (activeRelease
                   ? `Release v${activeRelease.version} includes stability and performance improvements.`
                   : "No changelog available.")}
-            </MarkdownView>
+            </MarkdownView>}
           </div>
 
           {downloadStarted && isNewUpdate && (

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useMemo } from "react";
 import {
   RiVideoChatLine,
   RiTimeLine,
@@ -64,6 +64,8 @@ export default function Dashboard() {
     totalMinutes,
     formatTime,
   } = useDashboardManager();
+
+  const meetingIndexes = useMemo(() => new Map(filtered.map((meeting, index) => [meeting, index])), [filtered]);
 
   return (
     <div className="min-h-screen bg-bg text-text font-sans flex flex-col">
@@ -163,7 +165,7 @@ export default function Dashboard() {
                     >
                       <MeetingCard
                         meeting={meeting}
-                        index={filtered.indexOf(meeting)}
+                        index={meetingIndexes.get(meeting) ?? 0}
                         compact={compactCards}
                         onDelete={setDeleteTarget}
                         onEdit={setEditTarget}

@@ -1,5 +1,6 @@
 "use client";
 
+import { useMemo } from "react";
 import {
   RiFolderOpenFill,
   RiFileLine,
@@ -45,6 +46,8 @@ export default function ContextManagerPage() {
     handleUpload,
     totalSizeKB,
   } = useContextManager();
+
+  const fileIndexes = useMemo(() => new Map(filtered.map((file, index) => [file, index])), [filtered]);
 
   return (
     <div className="min-h-screen bg-bg text-text font-sans flex flex-col">
@@ -144,7 +147,7 @@ export default function ContextManagerPage() {
                     >
                       <ContextCard
                         file={f}
-                        index={filtered.indexOf(f)}
+                        index={fileIndexes.get(f) ?? 0}
                         onView={setViewTarget}
                         onEdit={setEditTarget}
                         onDelete={setDeleteTarget}

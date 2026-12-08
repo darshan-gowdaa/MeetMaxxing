@@ -73,7 +73,7 @@ export function useContextManager() {
     return () => {
       loadAbortRef.current?.abort();
     };
-  }, [authLoading, session?.user?.id, load]);
+  }, [authLoading, session?.access_token, session?.user?.id, load]);
 
   const filtered = useMemo(() => {
     let result = [...files];

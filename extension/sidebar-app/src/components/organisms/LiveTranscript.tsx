@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect } from "react";
+import { useState, useRef, useEffect, useMemo } from "react";
 import { copyToClipboard } from "../../lib/utils";
 import type { TranscriptChunk } from "../../types";
 import { TranscriptLine } from "../molecules/TranscriptLine";
@@ -34,12 +34,13 @@ export function LiveTranscript({
     };
   }, []);
 
-  const filtered = transcriptLines.filter(
-    (l) =>
-      !searchQuery.trim() ||
-      l.text.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      l.speaker.toLowerCase().includes(searchQuery.toLowerCase())
-  );
+  const filtered = useMemo(() => {
+    if (!searchQuery.trim()) return transcriptLines;
+    const query = searchQuery.toLowerCase();
+    return transcriptLines.filter((line) =>
+      line.text.toLowerCase().includes(query) || line.speaker.toLowerCase().includes(query)
+    );
+  }, [transcriptLines, searchQuery]);
 
   const exportMarkdown = () => {
     if (!filtered.length) return;

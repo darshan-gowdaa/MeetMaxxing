@@ -310,7 +310,7 @@ html.dark.high-contrast {
 
 /* ── Tailwind v4 theme mapping ────────────────────────────────────────────── */
 @theme inline {
-  --font-sans: 'Google Sans', 'Google Sans Display', system-ui, sans-serif;
+  --font-sans: var(--font-google-sans), system-ui, sans-serif;
 
   /* Background */
   --color-background:                   var(--background);
@@ -390,7 +390,7 @@ html {
 body {
   background: var(--bg);
   color: var(--text);
-  font-family: 'Google Sans', 'Google Sans Display', system-ui, sans-serif;
+  font-family: var(--font-google-sans), system-ui, sans-serif;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }

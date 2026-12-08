@@ -51,6 +51,7 @@ export function useDashboardManager() {
   const userIdRef = useRef<string | null>(null);
   userIdRef.current = session?.user?.id || null;
   const userId = userIdRef.current;
+  const accessToken = session?.access_token;
   const loadSeqRef = useRef(0);
   const loadAbortRef = useRef<AbortController | null>(null);
 
@@ -104,16 +105,16 @@ export function useDashboardManager() {
 
   useEffect(() => {
     if (authLoading) return;
-    if (!session) {
+    if (!accessToken) {
       setLoading(false);
       router.push("/login");
       return;
     }
-    void load(session.access_token);
+    void load(accessToken);
     return () => {
       loadAbortRef.current?.abort();
     };
-  }, [authLoading, userId, load, router]);
+  }, [authLoading, accessToken, load, router]);
 
   const hasInFlightMeeting = useMemo(
     () => meetings.some((m) => m.status === "active" || m.status === "processing"),
