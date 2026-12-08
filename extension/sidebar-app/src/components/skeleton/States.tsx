@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
 import { getWebUrl } from "../../config";
 
 export function IdleState({
@@ -136,7 +136,7 @@ export function EndedState({
   const [opened, setOpened] = useState(false);
   const [countdown, setCountdown] = useState(5);
 
-  const openDashboard = () => {
+  const openDashboard = useCallback(() => {
     if (!meetingId || opened) return;
     setOpened(true);
     const targetUrl = `${getWebUrl()}/meetings/${meetingId}`;
@@ -165,7 +165,7 @@ export function EndedState({
       // Fallback to window.open if extension runtime messaging is unavailable
     }
     window.open(targetUrl, "_blank");
-  };
+  }, [meetingId, opened]);
 
   useEffect(() => {
     if (opened) return;
@@ -174,7 +174,7 @@ export function EndedState({
       return () => clearTimeout(t);
     }
     openDashboard();
-  }, [countdown, opened, meetingId]);
+  }, [countdown, opened, openDashboard]);
 
   return (
     <div id="ended-state" className="flex flex-col items-center justify-center flex-1 h-full w-full gap-6 p-8 text-center bg-surface rounded-[32px] border border-border box-border">

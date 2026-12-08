@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
 import { useCopilot } from "./hooks/useCopilot";
 import { Header, Footer, ErrorBanner } from "./components/skeleton/Layout";
 import { IdleState, EndedState, ExpiredState } from "./components/skeleton/States";
@@ -13,7 +13,7 @@ export default function App() {
   const {
     authToken, authState, backendStarting, meetingId, meetingTitle, isEnded, transcriptLines, suggestions,
     nextQuestions, recap, errorMessage, isProcessing, isEnding, poweredBy, elapsedTime,
-    consentGiven, meetingDetected, grantConsent,
+    consentGiven, meetingDetected, ccUnavailable, tabAudioActive, tabAudioPending, grantConsent, toggleTabAudio,
     triggerAction, clearTranscript, clearError, resetMeeting,
   } = useCopilot();
 
@@ -59,14 +59,16 @@ export default function App() {
 
   const lastTriggerRef = useRef(0);
   const handleRef = useRef(() => {});
-  const handleGenerateInsights = () => { 
+  const handleGenerateInsights = useCallback(() => {
     if (isProcessing || isEnding) return;
     if (Date.now() - lastTriggerRef.current < 500) return;
     lastTriggerRef.current = Date.now();
-    triggerAction("GENERATE_INSIGHTS"); 
-    setLastInsightsCount(transcriptLines.length); 
-  };
+    triggerAction("GENERATE_INSIGHTS");
+    setLastInsightsCount(transcriptLines.length);
+  }, [isProcessing, isEnding, triggerAction, transcriptLines.length]);
   useEffect(() => { handleRef.current = handleGenerateInsights; }, [handleGenerateInsights]);
+
+  const clearPendingQuery = useCallback(() => setPendingQuery(""), []);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && !isProcessing && !isEnding && meetingId && !isEnded && activeTab === "live")
@@ -152,14 +154,21 @@ export default function App() {
               <NextQuestionAgent nextQuestions={nextQuestions} isProcessing={isProcessing} onSendToIntelliAgent={(q) => { setActiveTab("rag"); setPendingQuery(q); }} />
             </div>
             <div className={activeTab === "rag" ? "flex flex-col flex-1 min-h-0" : "hidden"}>
-              <ContextAgent meetingId={meetingId} authToken={authToken} pendingQuery={pendingQuery} clearPendingQuery={() => setPendingQuery("")} />
+              <ContextAgent meetingId={meetingId} authToken={authToken} pendingQuery={pendingQuery} clearPendingQuery={clearPendingQuery} />
             </div>
             <div className={activeTab === "recap" ? "flex flex-col gap-2 flex-1 overflow-y-auto custom-scrollbar min-h-0 pr-1 pb-2" : "hidden"}>
               {GenerateButton()}
               <RecapAgent recap={recap} isProcessing={isProcessing} />
             </div>
             <div className={activeTab === "transcript" ? "flex flex-col flex-1 min-h-0" : "hidden"}>
-              <LiveTranscript transcriptLines={transcriptLines} onClear={clearTranscript} />
+              <LiveTranscript
+                transcriptLines={transcriptLines}
+                onClear={clearTranscript}
+                ccUnavailable={ccUnavailable}
+                tabAudioActive={tabAudioActive}
+                tabAudioPending={tabAudioPending}
+                onToggleTabAudio={toggleTabAudio}
+              />
             </div>
           </div>
         </main>

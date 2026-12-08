@@ -3,7 +3,21 @@ import { copyToClipboard } from "../../lib/utils";
 import type { TranscriptChunk } from "../../types";
 import { TranscriptLine } from "../molecules/TranscriptLine";
 
-export function LiveTranscript({ transcriptLines, onClear }: { transcriptLines: TranscriptChunk[]; onClear: () => void }) {
+export function LiveTranscript({
+  transcriptLines,
+  onClear,
+  ccUnavailable,
+  tabAudioActive,
+  tabAudioPending,
+  onToggleTabAudio,
+}: {
+  transcriptLines: TranscriptChunk[];
+  onClear: () => void;
+  ccUnavailable?: boolean;
+  tabAudioActive?: boolean;
+  tabAudioPending?: boolean;
+  onToggleTabAudio?: () => void;
+}) {
   const [searchQuery, setSearchQuery] = useState("");
   const [copiedAll, setCopiedAll] = useState(false);
   const [autoScroll, setAutoScroll] = useState(true);
@@ -54,6 +68,15 @@ export function LiveTranscript({ transcriptLines, onClear }: { transcriptLines: 
               </button>
             )}
           </div>
+          {onToggleTabAudio && (
+            <button
+              onClick={onToggleTabAudio}
+              title={tabAudioActive ? "Stop Tab Audio Capture" : tabAudioPending ? "Click MeetMaxxing toolbar icon to grant audio permission" : "Capture Tab Audio Fallback"}
+              className={`w-6 h-6 flex items-center justify-center rounded-full active:opacity-80 transition-all ${tabAudioActive ? "bg-success-container text-on-success-container" : tabAudioPending ? "bg-tertiary-container text-on-tertiary-container" : "hover:bg-surface-container-highest text-text-muted hover:text-text"}`}
+            >
+              <i className={tabAudioActive ? "ri-headphone-fill text-[12px]" : "ri-headphone-line text-[12px]"} />
+            </button>
+          )}
           <button
             onClick={() => copyToClipboard(filtered.map((l) => `[${l.speaker}]: ${l.text}`).join("\n"), () => { setCopiedAll(true); setTimeout(() => setCopiedAll(false), 2000); })}
             title="Copy Transcript"
@@ -74,9 +97,27 @@ export function LiveTranscript({ transcriptLines, onClear }: { transcriptLines: 
       <div className="flex-1 overflow-hidden rounded-[20px] border border-border min-h-0 relative mt-2 bg-surface">
         <div ref={feedRef} onScroll={handleScroll} className="h-full overflow-y-auto pr-2 space-y-2 custom-scrollbar p-1">
           {filtered.length === 0 ? (
-            <p className="text-xs text-text-muted italic text-center p-4 bg-surface-container rounded-2xl border border-border">
-              {searchQuery ? `No results for "${searchQuery}"` : "Enable Captions (CC) — live speech will appear here"}
-            </p>
+            <div className="text-xs text-text-muted italic text-center p-4 bg-surface-container rounded-2xl border border-border flex flex-col items-center gap-2">
+              <p>
+                {searchQuery
+                  ? `No results for "${searchQuery}"`
+                  : tabAudioActive
+                    ? "Listening via Tab Audio capture — speech will appear shortly"
+                    : tabAudioPending
+                      ? "Click the MeetMaxxing toolbar icon in Chrome to start Tab Audio capture"
+                      : ccUnavailable
+                        ? "CC button may be hidden in More options (⋮) — press C in Meet, or use Tab Audio"
+                        : "Enable Captions (CC or press C in Meet) — live speech will appear here"}
+              </p>
+              {!searchQuery && ccUnavailable && !tabAudioActive && onToggleTabAudio && (
+                <button
+                  onClick={onToggleTabAudio}
+                  className="not-italic px-3 py-1 rounded-full bg-primary text-on-primary text-[11px] font-bold hover:brightness-110 transition-all"
+                >
+                  {tabAudioPending ? "Awaiting Toolbar Icon Click" : "Capture Tab Audio"}
+                </button>
+              )}
+            </div>
           ) : (
             filtered.map((line, idx) => <TranscriptLine key={idx} line={line} />)
           )}

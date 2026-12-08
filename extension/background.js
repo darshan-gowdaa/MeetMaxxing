@@ -22,12 +22,16 @@ const STORAGE_CLEAR_KEYS = [
   "activeMeetTabId",
   "activeMeetCode",
   "activeMeetingMaxParticipants",
-  "lastCopilotUpdate",
   "copilot_state",
   "transcript",
   "meetingDetected",
   "meetingStartTime",
+  "ccUnavailable",
+  "tabAudioActive",
+  "tabAudioPending",
 ];
+const MEET_CODE_TTL_MS = 12 * 60 * 60 * 1000;
+let tabAudioActive = false;
 
 // ─── Auth state machine ─────────────────────────────────────────────────────
 // The background worker is the single source of truth for auth. Content scripts
@@ -251,7 +255,7 @@ function connectWebSocket(meetingId) {
       const msg = JSON.parse(event.data);
       if (msg.type === "copilot_update" && msg.data) {
         const update = { ...msg.data, meeting_id: msg.data.meeting_id || activeMeetingId };
-        ext.storage.set({ lastCopilotUpdate: update, copilot_state: update, poweredBy: update.powered_by });
+        ext.storage.set({ copilot_state: update, poweredBy: update.powered_by });
         ext.broadcast({ type: "COPILOT_UPDATE", data: update });
       } else if (msg.type === "live_caption_chunk" && msg.chunk) {
         // Skip WS echo for DOM chunks already emitted locally via INGEST_CHUNK
@@ -260,6 +264,7 @@ function connectWebSocket(meetingId) {
           return item.speaker === (msg.chunk.speaker || "Speaker") && item.text === (msg.chunk.text || "").trim();
         });
         if (!isEchoedDom) {
+          persistChunk(msg.chunk);
           ext.broadcast({ type: "LIVE_CAPTION_CHUNK", chunk: msg.chunk });
         }
       }
@@ -314,6 +319,23 @@ function isMeetRoomUrl(url) {
   } catch (e) {
     return false;
   }
+}
+
+async function pruneMeetCodeMap(maxAgeMs = MEET_CODE_TTL_MS) {
+  try {
+    const res = await ext.storage.get(["meetCodeMap"]);
+    const map = res.meetCodeMap;
+    if (!map || typeof map !== "object") return;
+    const now = Date.now();
+    let changed = false;
+    for (const [code, entry] of Object.entries(map)) {
+      if (!entry || !entry.id || typeof entry.timestamp !== "number" || now - entry.timestamp > maxAgeMs) {
+        delete map[code];
+        changed = true;
+      }
+    }
+    if (changed) await ext.storage.set({ meetCodeMap: map });
+  } catch (e) {}
 }
 
 async function clearMeetCodeMapEntry(meetCode, meetingIdToClear) {
@@ -429,6 +451,7 @@ async function handleMeetingEnd(explicitTitle) {
   const maxP = activeMeetingMaxParticipants;
   if (ws) { try { ws.close(); } catch (e) {} ws = null; }
   wsReconnectAttempts = 0;
+  stopTabAudioCapture();
   activeMeetingId = null;
   activeMeetTabId = null;
   activeMeetCode = "";
@@ -552,7 +575,7 @@ function buildRecapText(data, targetId) {
 async function pushUpdate(updateData, targetId) {
   const res = await ext.storage.get(["copilot_state"]);
   const tagged = { ...(res.copilot_state || {}), ...updateData, meeting_id: updateData.meeting_id || targetId };
-  await ext.storage.set({ lastCopilotUpdate: tagged, copilot_state: tagged, poweredBy: tagged.powered_by });
+  await ext.storage.set({ copilot_state: tagged, poweredBy: tagged.powered_by });
   ext.broadcast({ type: "COPILOT_UPDATE", data: tagged });
 }
 
@@ -583,6 +606,7 @@ async function rehydrateState() {
   if (Array.isArray(storedTrans.transcript)) {
     cachedTranscript = storedTrans.transcript;
   }
+  await pruneMeetCodeMap();
 
   const meet = await ext.storage.get(["currentMeetingId", "activeMeetTabId", "activeMeetCode", "meetCode", "activeMeetingMaxParticipants"]);
   activeMeetCode = meet.activeMeetCode || meet.meetCode || "";
@@ -602,6 +626,7 @@ async function rehydrateState() {
       activeMeetTabId = null;
       activeMeetCode = "";
       cachedTranscript = [];
+      stopTabAudioCapture();
       if (transcriptFlushTimer) { clearTimeout(transcriptFlushTimer); transcriptFlushTimer = null; }
       await ext.storage.remove(STORAGE_CLEAR_KEYS);
       await clearMeetCodeMapEntry(staleCode, staleId);
@@ -630,8 +655,46 @@ async function ensureRehydrated() {
 }
 wakeServer();
 
+const MEET_CONTENT_FILES = ["config.js", "compat.js", "content-captions.js", "content-ui.js", "content-panel.js", "content.js"];
+const MEET_CONTENT_CSS = ["styles/injected-panel.css"];
+
+async function injectMeetScripts(tabId) {
+  if (!tabId) return false;
+  try {
+    if (ext.api?.scripting?.executeScript) {
+      await ext.api.scripting.executeScript({ target: { tabId }, files: MEET_CONTENT_FILES });
+      await ext.api.scripting.insertCSS({ target: { tabId }, files: MEET_CONTENT_CSS });
+      return true;
+    }
+    if (ext.api?.tabs?.executeScript) {
+      for (const file of MEET_CONTENT_FILES) {
+        await ext.api.tabs.executeScript(tabId, { file });
+      }
+      if (ext.api?.tabs?.insertCSS) {
+        for (const cssFile of MEET_CONTENT_CSS) {
+          await ext.api.tabs.insertCSS(tabId, { file: cssFile });
+        }
+      }
+      return true;
+    }
+  } catch (e) {}
+  return false;
+}
+
 if (ext.runtime.onStartup) ext.runtime.onStartup.addListener(() => { rehydratePromise = rehydrateState(); wakeServer(); });
-if (ext.runtime.onInstalled) ext.runtime.onInstalled.addListener(() => { rehydratePromise = rehydrateState(); wakeServer(); });
+if (ext.runtime.onInstalled) {
+  ext.runtime.onInstalled.addListener((details) => {
+    rehydratePromise = rehydrateState();
+    wakeServer();
+    if (details?.reason === "install" || details?.reason === "update") {
+      ext.tabs.query({ url: "https://meet.google.com/*" }).then((tabs) => {
+        for (const t of tabs || []) {
+          if (t?.id) injectMeetScripts(t.id);
+        }
+      }).catch(() => {});
+    }
+  });
+}
 
 ext.storageOnChanged.addListener((changes, area) => {
   if (area !== "local") return;
@@ -647,25 +710,25 @@ ext.storageOnChanged.addListener((changes, area) => {
 
 ext.onActionClicked(async (tab) => {
   wakeServer();
+  await ensureRehydrated();
   if (tab?.id && tab.url && tab.url.includes("meet.google.com")) {
+    const st = await ext.storage.get(["tabAudioPending"]);
+    if (st?.tabAudioPending && activeMeetingId) {
+      await ext.storage.set({ tabAudioPending: false });
+      const audioRes = await startTabAudioCapture(tab.id, activeMeetingId);
+      const panelRes = await ext.sendTabMessage(tab.id, { type: "TOGGLE_PANEL_OPEN" });
+      if (!panelRes && await injectMeetScripts(tab.id)) {
+        await ext.sendTabMessage(tab.id, { type: "TOGGLE_PANEL_OPEN" });
+      }
+      if (!audioRes?.ok && audioRes?.error) {
+        ext.broadcast({ type: "MIC_ERROR", message: audioRes.error });
+      }
+      return;
+    }
+
     const res = await ext.sendTabMessage(tab.id, { type: "TOGGLE_PANEL" });
-    if (!res) {
-      const contentFiles = ["config.js", "compat.js", "content-captions.js", "content-ui.js", "content-panel.js", "content.js"];
-      try {
-        if (ext.api?.scripting?.executeScript) {
-          await ext.api.scripting.executeScript({ target: { tabId: tab.id }, files: contentFiles });
-          await ext.api.scripting.insertCSS({ target: { tabId: tab.id }, files: ["styles/injected-panel.css"] });
-          await ext.sendTabMessage(tab.id, { type: "TOGGLE_PANEL_OPEN" });
-        } else if (ext.api?.tabs?.executeScript) {
-          for (const file of contentFiles) {
-            await ext.api.tabs.executeScript(tab.id, { file });
-          }
-          if (ext.api?.tabs?.insertCSS) {
-            await ext.api.tabs.insertCSS(tab.id, { file: "styles/injected-panel.css" });
-          }
-          await ext.sendTabMessage(tab.id, { type: "TOGGLE_PANEL_OPEN" });
-        }
-      } catch (e) {}
+    if (!res && await injectMeetScripts(tab.id)) {
+      await ext.sendTabMessage(tab.id, { type: "TOGGLE_PANEL_OPEN" });
     }
     return;
   }
@@ -729,6 +792,55 @@ async function ensureOffscreenDocument() {
     reasons: ["USER_MEDIA"],
     justification: "Capture Google Meet tab audio for real-time AI transcription",
   });
+}
+
+async function stopTabAudioCapture() {
+  tabAudioActive = false;
+  try { await ext.storage.set({ tabAudioActive: false, tabAudioPending: false }); } catch (e) {}
+  if (ext.isFx || !ext.api?.offscreen) return;
+  try {
+    if (ext.runtime.getContexts) {
+      const existing = await ext.runtime.getContexts({ contextTypes: ["OFFSCREEN_DOCUMENT"] });
+      if (!existing || existing.length === 0) return;
+    }
+    await ext.runtime.sendMessage({ target: "offscreen", type: "STOP_CAPTURE" });
+  } catch (e) {}
+}
+
+async function startTabAudioCapture(tabId, meetingId) {
+  if (ext.isFx || !ext.api?.tabCapture?.getMediaStreamId || !ext.api?.offscreen) {
+    return { ok: false, error: "Tab audio capture is only available in Chrome MV3." };
+  }
+  if (!tabId || !meetingId) {
+    return { ok: false, error: "No active Google Meet tab to capture." };
+  }
+  try {
+    const streamId = await new Promise((resolve, reject) => {
+      ext.api.tabCapture.getMediaStreamId({ targetTabId: tabId }, (id) => {
+        const err = ext.runtime?.lastError;
+        if (err) reject(new Error(err.message || "tabCapture failed"));
+        else if (!id) reject(new Error("Empty media stream ID"));
+        else resolve(id);
+      });
+    });
+    await ensureOffscreenDocument();
+    await ext.runtime.sendMessage({
+      target: "offscreen",
+      type: "START_CAPTURE",
+      streamId,
+      meetingId,
+    });
+    tabAudioActive = true;
+    await ext.storage.set({ tabAudioActive: true, tabAudioPending: false, ccUnavailable: false });
+    return { ok: true };
+  } catch (err) {
+    const message = String(err?.message || err || "Tab audio capture failed");
+    const needsGesture = /invoked|gesture|activeTab/i.test(message);
+    if (needsGesture) {
+      await ext.storage.set({ tabAudioPending: true });
+    }
+    return { ok: false, needsToolbarClick: needsGesture, error: message };
+  }
 }
 
 // ─── Message router ──────────────────────────────────────────────────────────
@@ -942,7 +1054,7 @@ ext.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       }).then((data) => {
         if (data.copilot_update) {
           const tagged = { ...data.copilot_update, meeting_id: data.copilot_update.meeting_id || activeMeetingId };
-          ext.storage.set({ lastCopilotUpdate: tagged, copilot_state: tagged, poweredBy: tagged.powered_by });
+          ext.storage.set({ copilot_state: tagged, poweredBy: tagged.powered_by });
           ext.broadcast({ type: "COPILOT_UPDATE", data: tagged });
         }
       }).catch(() => {});
@@ -1021,6 +1133,7 @@ ext.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       activeMeetingMaxParticipants = 1;
       wsReconnectAttempts = 0;
       cachedTranscript = [];
+      await stopTabAudioCapture();
       if (transcriptFlushTimer) { clearTimeout(transcriptFlushTimer); transcriptFlushTimer = null; }
       await ext.storage.remove(STORAGE_CLEAR_KEYS);
       await clearMeetCodeMapEntry(codeToClear, meetingIdToEnd);
@@ -1045,7 +1158,31 @@ ext.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return false;
   }
 
+  if (msg.type === "START_TAB_AUDIO") {
+    ensureRehydrated().then(async () => {
+      let targetTabId = activeMeetTabId;
+      if (!targetTabId) {
+        const tabs = await ext.tabs.query({ url: "*://meet.google.com/*" });
+        const roomTab = (tabs || []).find((t) => isMeetRoomUrl(t.url));
+        if (roomTab?.id) {
+          targetTabId = roomTab.id;
+          activeMeetTabId = roomTab.id;
+        }
+      }
+      const res = await startTabAudioCapture(targetTabId, msg.meetingId || activeMeetingId);
+      sendResponse(res);
+    });
+    return true;
+  }
+
+  if (msg.type === "STOP_TAB_AUDIO") {
+    stopTabAudioCapture().then(() => sendResponse({ ok: true }));
+    return true;
+  }
+
   if (msg.type === "MIC_ERROR") {
+    tabAudioActive = false;
+    ext.storage.set({ tabAudioActive: false, tabAudioPending: false });
     ext.broadcast({ type: "MIC_ERROR", message: msg.message });
     return false;
   }

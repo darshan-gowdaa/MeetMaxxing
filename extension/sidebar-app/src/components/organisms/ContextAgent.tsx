@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect } from "react";
+import { useState, useRef, useEffect, useCallback } from "react";
 import { getWebUrl, getBaseUrlBackend } from "../../config";
 import { ChatBubble } from "../molecules/ChatBubble";
 
@@ -57,7 +57,7 @@ export function ContextAgent({
     };
   }, []);
 
-  const authFetchWithRetry = async (url: string, options: RequestInit = {}): Promise<Response> => {
+  const authFetchWithRetry = useCallback(async (url: string, options: RequestInit = {}): Promise<Response> => {
     const headers = new Headers(options.headers || {});
     if (authToken) headers.set("Authorization", `Bearer ${authToken}`);
     let res = await fetch(url, { ...options, headers });
@@ -114,20 +114,20 @@ export function ContextAgent({
       }
     }
     return res;
-  };
+  }, [authToken]);
 
-  const fetchFiles = async () => {
+  const fetchFiles = useCallback(async () => {
     try {
       const res = await authFetchWithRetry(`${getBaseUrlBackend()}/context/files`);
       if (res.ok) setAvailableFiles((await res.json()).files || []);
-    } catch (e) {}
-  };
+    } catch {}
+  }, [authFetchWithRetry]);
 
-  useEffect(() => { fetchFiles(); }, [meetingId]);
+  useEffect(() => { fetchFiles(); }, [fetchFiles, meetingId]);
 
   useEffect(() => {
     if (pendingQuery) { setQuery(pendingQuery); inputRef.current?.focus(); clearPendingQuery?.(); }
-  }, [pendingQuery]);
+  }, [pendingQuery, clearPendingQuery]);
 
   useEffect(() => {
     if (!showFileDropdown) return;
@@ -157,12 +157,13 @@ export function ContextAgent({
     setUploadError("");
     if (!files?.length) return;
     setUploading(true);
+    let errMsg = "";
     let anyFailed = false;
     const uploaded: string[] = [];
     for (const file of Array.from(files)) {
-      if (file.size > 5 * 1024 * 1024) { setUploadError(`${file.name} exceeds 5MB.`); anyFailed = true; continue; }
+      if (file.size > 15 * 1024 * 1024) { errMsg = `${file.name} exceeds 15MB.`; anyFailed = true; continue; }
       if (![".pdf", ".txt", ".docx"].some((x) => file.name.toLowerCase().endsWith(x))) {
-        setUploadError(`${file.name} invalid type.`); anyFailed = true; continue;
+        errMsg = `${file.name} invalid type.`; anyFailed = true; continue;
       }
       const fd = new FormData();
       fd.append("file", file);
@@ -172,13 +173,13 @@ export function ContextAgent({
           method: "POST",
           body: fd,
         });
-        if (res.status === 401) { setUploadError("Session expired."); anyFailed = true; break; }
+        if (res.status === 401) { errMsg = "Session expired."; anyFailed = true; break; }
         if (res.ok) uploaded.push(file.name);
         else anyFailed = true;
       } catch { anyFailed = true; }
     }
     if (uploaded.length) { await fetchFiles(); setSelectedTargetFiles((p) => Array.from(new Set([...p, ...uploaded]))); }
-    if (anyFailed && !uploadError) setUploadError("Some uploads failed.");
+    if (errMsg || anyFailed) setUploadError(errMsg || "Some uploads failed.");
     setUploading(false);
     if (fileInputRef.current) fileInputRef.current.value = "";
   };

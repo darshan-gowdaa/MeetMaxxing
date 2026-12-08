@@ -5,7 +5,7 @@ export const copyToClipboard = async (text: string, onSuccess: () => void) => {
       onSuccess();
       return;
     }
-  } catch (err) {
+  } catch {
     // fall through to the legacy path below
   }
   // Legacy fallback for non-secure contexts / older browsers.

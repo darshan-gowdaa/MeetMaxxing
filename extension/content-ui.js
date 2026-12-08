@@ -157,13 +157,15 @@ function findCaptionToggleButtons() {
   const matches = new Set(
     document.querySelectorAll(
       'button[aria-label*="caption" i], button[aria-label*="subtitle" i], ' +
-      'button[data-tooltip*="caption" i], button[data-tooltip-id*="caption" i], button[jsname="r8qRAd"]'
+      'button[data-tooltip*="caption" i], button[data-tooltip-id*="caption" i], button[jsname="r8qRAd"], ' +
+      '[role="menuitem"][aria-label*="caption" i], [role="menuitemcheckbox"][aria-label*="caption" i]'
     )
   );
-  for (const btn of document.querySelectorAll('button')) {
+  for (const btn of document.querySelectorAll('button, [role="menuitem"], [role="menuitemcheckbox"]')) {
     const icon = btn.querySelector('i, span.google-material-icons, span.material-symbols-outlined');
     const iconTxt = (icon?.textContent || "").trim().toLowerCase();
-    if (iconTxt === "closed_caption" || iconTxt === "closed_caption_off") {
+    const labelTxt = (btn.textContent || "").trim().toLowerCase();
+    if (iconTxt === "closed_caption" || iconTxt === "closed_caption_off" || /^turn (on|off) captions$/i.test(labelTxt)) {
       matches.add(btn);
     }
   }
@@ -234,6 +236,14 @@ function injectVisibilityButton() {
   }, 2000);
 }
 
+function setCcUnavailableFlag(unavailable) {
+  try {
+    if (chrome?.runtime?.id && chrome?.storage?.local) {
+      chrome.storage.local.set({ ccUnavailable: Boolean(unavailable) });
+    }
+  } catch (e) {}
+}
+
 function autoEnableCC() {
   if (autoCcInterval) { clearInterval(autoCcInterval); autoCcInterval = null; }
   let attempts = 0;
@@ -242,6 +252,7 @@ function autoEnableCC() {
     const activeRegion = document.querySelector('[role="region"][aria-label*="caption" i], [role="region"][aria-label*="subtitle" i], div[class*="a4cQT"]');
     if (activeRegion && activeRegion.textContent?.trim()) {
       console.log("[MeetMaxxing] CC already active in DOM.");
+      setCcUnavailableFlag(false);
       clearInterval(autoCcInterval);
       autoCcInterval = null;
       return;
@@ -251,13 +262,14 @@ function autoEnableCC() {
     for (const btn of ccBtns) {
       const ariaPressed = btn.getAttribute("aria-pressed");
       const isPressed = ariaPressed === "true" || btn.classList.contains("VfPpkd-Bz112c-LgbsSe-OWXEXe-INsBxf");
-      const label = (btn.getAttribute("aria-label") || btn.getAttribute("data-tooltip") || "").toLowerCase();
+      const label = (btn.getAttribute("aria-label") || btn.getAttribute("data-tooltip") || btn.textContent || "").toLowerCase();
       const icon = btn.querySelector('i, span.google-material-icons, span.material-symbols-outlined');
       const iconText = (icon?.textContent || "").trim().toLowerCase();
 
       const alreadyOn = isPressed || /turn off|disable|hide/.test(label) || (iconText === "closed_caption" && !/turn on|enable/.test(label) && ariaPressed !== "false");
       if (alreadyOn) {
         console.log("[MeetMaxxing] CC already enabled.");
+        setCcUnavailableFlag(false);
         clearInterval(autoCcInterval);
         autoCcInterval = null;
         return;
@@ -266,10 +278,14 @@ function autoEnableCC() {
       if (ariaPressed === "false" || iconText === "closed_caption_off" || /turn on|enable|caption|subtitle/.test(label)) {
         btn.click();
         console.log("[MeetMaxxing] Auto-enabled CC.");
+        setCcUnavailableFlag(false);
         clearInterval(autoCcInterval);
         autoCcInterval = null;
         return;
       }
+    }
+    if (attempts === 8) {
+      setCcUnavailableFlag(true);
     }
     if (attempts >= 20) {
       clearInterval(autoCcInterval);
@@ -282,6 +298,7 @@ function autoEnableCC() {
 function cleanupUI() {
   if (visibilityAttachInterval) { clearInterval(visibilityAttachInterval); visibilityAttachInterval = null; }
   if (autoCcInterval) { clearInterval(autoCcInterval); autoCcInterval = null; }
+  setCcUnavailableFlag(false);
   const toggleBtn = document.getElementById("mm-caption-visibility-btn");
   if (toggleBtn) toggleBtn.remove();
   if (hideCaptionsStyle) {
@@ -292,6 +309,6 @@ function cleanupUI() {
 
 Object.assign(window, {
   isConsentGiven, applyConsentGranted, showConsentUI, toggleHideCaptions,
-  injectVisibilityButton, autoEnableCC, cleanupUI
+  injectVisibilityButton, autoEnableCC, cleanupUI, findCaptionToggleButtons
 });
 })();

@@ -88,6 +88,9 @@ export function useCopilot() {
     }
   });
   const [meetingDetected, setMeetingDetected] = useState<boolean>(false);
+  const [ccUnavailable, setCcUnavailable] = useState<boolean>(false);
+  const [tabAudioActive, setTabAudioActive] = useState<boolean>(false);
+  const [tabAudioPending, setTabAudioPending] = useState<boolean>(false);
   const lastCopilotStateJsonRef = useRef<string>("");
   const meetingIdRef = useRef<string>("");
   meetingIdRef.current = meetingId;
@@ -210,7 +213,7 @@ export function useCopilot() {
   };
 
   useEffect(() => {
-    storageGet(["transcript", "copilot_state", "currentMeetingId", "currentMeetingTitle", "meetingTitle", "poweredBy", "meetingStartTime", "authToken", "authState", "backendStarting", "mm_consent_granted", "meetingDetected"], (res: any) => {
+    storageGet(["transcript", "copilot_state", "currentMeetingId", "currentMeetingTitle", "meetingTitle", "poweredBy", "meetingStartTime", "authToken", "authState", "backendStarting", "mm_consent_granted", "meetingDetected", "ccUnavailable", "tabAudioActive", "tabAudioPending"], (res: any) => {
       if (res.authToken) setAuthToken(res.authToken);
       if (res.currentMeetingId) setMeetingId(res.currentMeetingId);
       if (res.meetingTitle || res.currentMeetingTitle) setMeetingTitle(res.meetingTitle || res.currentMeetingTitle);
@@ -225,6 +228,9 @@ export function useCopilot() {
       if (res.backendStarting) setBackendStarting(true);
       if (res.mm_consent_granted !== undefined) setConsentGiven(Boolean(res.mm_consent_granted));
       if (!res.currentMeetingId && res.meetingDetected !== undefined) setMeetingDetected(Boolean(res.meetingDetected));
+      if (res.ccUnavailable !== undefined) setCcUnavailable(Boolean(res.ccUnavailable));
+      if (res.tabAudioActive !== undefined) setTabAudioActive(Boolean(res.tabAudioActive));
+      if (res.tabAudioPending !== undefined) setTabAudioPending(Boolean(res.tabAudioPending));
       if (!res.currentMeetingId) {
         sendRuntimeMessage({ type: "SYNC_MEETING_STATE" });
       }
@@ -282,6 +288,9 @@ export function useCopilot() {
         if (changes.poweredBy?.newValue) setPoweredBy(changes.poweredBy.newValue);
         if (changes.mm_consent_granted) setConsentGiven(Boolean(changes.mm_consent_granted.newValue));
         if (changes.meetingDetected) setMeetingDetected(Boolean(changes.meetingDetected.newValue));
+        if (changes.ccUnavailable !== undefined) setCcUnavailable(Boolean(changes.ccUnavailable.newValue));
+        if (changes.tabAudioActive !== undefined) setTabAudioActive(Boolean(changes.tabAudioActive.newValue));
+        if (changes.tabAudioPending !== undefined) setTabAudioPending(Boolean(changes.tabAudioPending.newValue));
       }
     };
 
@@ -290,13 +299,10 @@ export function useCopilot() {
       if (isExtAlive() && ext?.storage?.onChanged) ext.storage.onChanged.addListener(storageListener);
     } catch {}
 
-    // Fallback: Poll storage because Chrome blocks onChanged/onMessage in web-accessible iframes
-    const pollInterval = setInterval(() => {
-      if (!isExtAlive()) {
-        clearInterval(pollInterval);
-        return;
-      }
-      const ok = storageGet(["transcript", "copilot_state", "currentMeetingId", "meetingTitle", "authToken", "authState", "backendStarting", "poweredBy", "mm_consent_granted", "meetingDetected"], (res: any) => {
+    // Fallback: Poll storage while visible because Chrome can throttle onChanged/onMessage in web-accessible iframes
+    const syncFromStorage = () => {
+      if (!isExtAlive()) return false;
+      return storageGet(["transcript", "copilot_state", "currentMeetingId", "meetingTitle", "authToken", "authState", "backendStarting", "poweredBy", "mm_consent_granted", "meetingDetected", "ccUnavailable", "tabAudioActive", "tabAudioPending"], (res: any) => {
         if (res.transcript && Array.isArray(res.transcript)) {
           setTranscriptLines(prev => {
             if (prev.length === res.transcript.length) {
@@ -348,15 +354,32 @@ export function useCopilot() {
         if (!res.currentMeetingId && res.meetingDetected !== undefined) {
           setMeetingDetected(Boolean(res.meetingDetected));
         }
+        if (res.ccUnavailable !== undefined) setCcUnavailable(Boolean(res.ccUnavailable));
+        if (res.tabAudioActive !== undefined) setTabAudioActive(Boolean(res.tabAudioActive));
+        if (res.tabAudioPending !== undefined) setTabAudioPending(Boolean(res.tabAudioPending));
       });
-      if (!ok) clearInterval(pollInterval);
-    }, 1000);
+    };
+
+    const pollInterval = setInterval(() => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      if (!syncFromStorage()) clearInterval(pollInterval);
+    }, 2000);
+
+    const onVisibilityChange = () => {
+      if (typeof document !== "undefined" && !document.hidden) syncFromStorage();
+    };
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVisibilityChange);
+    }
 
     return () => {
       try {
         if (isExtAlive() && ext?.runtime?.onMessage) ext.runtime.onMessage.removeListener(messageListener);
         if (isExtAlive() && ext?.storage?.onChanged) ext.storage.onChanged.removeListener(storageListener);
       } catch {}
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisibilityChange);
+      }
       clearInterval(pollInterval);
     };
   }, []);
@@ -455,7 +478,7 @@ export function useCopilot() {
         if (isEndAction) setIsEnding(false);
         else setIsProcessing(false);
       }
-    } catch (e) {
+    } catch {
       clearTimeout(safetyTimer);
       if (isEndAction) setIsEnding(false);
       else setIsProcessing(false);
@@ -467,6 +490,21 @@ export function useCopilot() {
     try { localStorage.setItem("mm_consent_granted", "true"); } catch {}
     storageSet({ mm_consent_granted: true });
     sendRuntimeMessage({ type: "GRANT_CONSENT" });
+  };
+
+  const toggleTabAudio = () => {
+    const type = tabAudioActive ? "STOP_TAB_AUDIO" : "START_TAB_AUDIO";
+    sendRuntimeMessage({ type, meetingId }, (res: any) => {
+      if (res?.ok) {
+        setTabAudioActive(!tabAudioActive);
+        setTabAudioPending(false);
+      } else if (res?.needsToolbarClick) {
+        setTabAudioPending(true);
+        setErrorMessage("Click the MeetMaxxing toolbar icon once while on Google Meet to allow Tab Audio capture.");
+      } else if (res?.error) {
+        setErrorMessage(res.error);
+      }
+    });
   };
 
   const clearTranscript = () => {
@@ -504,7 +542,11 @@ export function useCopilot() {
     elapsedTime,
     consentGiven,
     meetingDetected,
+    ccUnavailable,
+    tabAudioActive,
+    tabAudioPending,
     grantConsent,
+    toggleTabAudio,
     triggerAction,
     clearTranscript,
     clearError,

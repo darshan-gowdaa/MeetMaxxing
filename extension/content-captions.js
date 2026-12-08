@@ -14,6 +14,7 @@ const rowIdMap = new WeakMap();
 const rowStateMap = new WeakMap();
 const flushedRowText = new WeakMap();
 let nextRowId = 1;
+let ccClearedAfterCaption = false;
 
 const TEXT_SELECTORS = [
   '.ygicle', '.VbkSUe', '.bh44bd',
@@ -456,6 +457,14 @@ function emitUtteranceChunk(entry, isFinal) {
       source: "dom",
     },
   });
+  if (sent && !ccClearedAfterCaption) {
+    ccClearedAfterCaption = true;
+    try {
+      if (chrome?.runtime?.id && chrome?.storage?.local) {
+        chrome.storage.local.set({ ccUnavailable: false });
+      }
+    } catch (e) {}
+  }
   if (sent && isFinal) {
     console.log(`[MeetMaxxing] Utterance(${entry.utteranceId}) -> ${speaker}: "${text.slice(0, 80)}"`);
   }
@@ -684,6 +693,7 @@ function startCaptionObserver() {
 function stopCaptionObserver() {
   clearTimeout(scanDebounce);
   flushAllUtterances();
+  ccClearedAfterCaption = false;
   if (captionObserver) { try { captionObserver.disconnect(); } catch (e) {} captionObserver = null; }
   if (targetedContainerObserver) { try { targetedContainerObserver.disconnect(); } catch (e) {} targetedContainerObserver = null; }
 }

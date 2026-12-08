@@ -32,10 +32,9 @@ export function RecapAgent({ recap, isProcessing }: { recap: string; isProcessin
           </div>
         ) : recap ? (
           <div className="rounded-[24px] bg-surface-container border border-border text-[13px] text-text leading-relaxed shadow-inner overflow-hidden transition-all hover:brightness-110 break-words">
-            <MarkdownView
-              className="recap-markdown p-3.5"
-              children={recap}
-            />
+            <MarkdownView className="recap-markdown p-3.5">
+              {recap}
+            </MarkdownView>
           </div>
         ) : (
           <div className="text-xs text-text-variant italic text-center py-3 px-4 bg-surface-container rounded-[20px] border border-border w-full">
