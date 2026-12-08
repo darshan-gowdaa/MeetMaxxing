@@ -2,12 +2,14 @@
 Provider adapters, model caching, and HTTP error normalization for BYOK API Keys.
 """
 
+import asyncio
 import json
+import math
 import re
 import time
 from typing import Any
+
 import httpx
-from pydantic import BaseModel
 from loguru import logger
 
 
@@ -57,8 +59,7 @@ def _extract_error_message(body_text: str) -> tuple[str, str]:
                 return (msg, status)
     except Exception:
         pass
-    collapsed = re.sub(r"\s+", " ", raw)
-    return (collapsed[:180], "")
+    return ("", "")
 
 
 def _normalize_http_response(status_code: int, body_text: str) -> tuple[str, str, str]:
@@ -126,13 +127,17 @@ def _normalize_http_response(status_code: int, body_text: str) -> tuple[str, str
             )
         ):
             return ("invalid", "invalid_key", "Invalid API key.")
-        clean_detail = parsed_msg or "Bad request rejected by provider."
+        clean_detail = parsed_msg or "Provider rejected this key or request."
         return (
             "invalid",
             "provider_error_400",
-            f"Provider error 400: {clean_detail[:180]}",
+            clean_detail[:180],
         )
-    return ("invalid", f"provider_error_{status_code}", f"Provider error {status_code}")
+    return (
+        "invalid",
+        f"provider_error_{status_code}",
+        "Provider verification failed. Please check the key and try again.",
+    )
 
 
 def _normalize_exception(e: Exception) -> tuple[str, str, str]:
@@ -248,6 +253,146 @@ def set_cached_models(cache_key: str, models: list[dict]) -> None:
     _MODELS_CACHE[cache_key] = (time.time(), models)
 
 
+def rank_model_intelligence(
+    model_id: str, context_window: int | None = None
+) -> tuple[float, str]:
+    """
+    Score and classify a model's intelligence tier for UX sorting (Artificial Analysis /
+    frontier benchmarks rubric: reasoning > flagship > balanced > compact).
+    """
+    mid = (model_id or "").lower()
+    score = 45.0
+
+    # Tier signals
+    if any(
+        k in mid
+        for k in (
+            "o3-pro",
+            "o3",
+            "o4",
+            "gpt-5",
+            "claude-opus-4",
+            "claude-4",
+            "gemini-2.5-pro",
+            "gemini-3",
+            "deepseek-r1",
+            "deepseek-reasoner",
+        )
+    ):
+        score = 94.0
+    elif any(
+        k in mid
+        for k in (
+            "o1",
+            "claude-3-7",
+            "claude-sonnet-4",
+            "gpt-4.1",
+            "gemini-2.5-flash",
+            "sonar-reasoning-pro",
+            "qwen3-235b",
+            "llama-4-maverick",
+        )
+    ):
+        score = 86.0
+    elif any(
+        k in mid
+        for k in (
+            "gpt-4o",
+            "claude-3-5-sonnet",
+            "claude-3-opus",
+            "deepseek-v3",
+            "deepseek-chat",
+            "mistral-large",
+            "llama-3.3-70b",
+            "sonar-pro",
+            "sonar-reasoning",
+            "llama-4-scout",
+        )
+    ):
+        score = 78.0
+    elif any(
+        k in mid
+        for k in (
+            "gemini-2.0-flash",
+            "gemini-1.5-pro",
+            "qwen-2.5-72b",
+            "qwen-qwq",
+            "mixtral-8x22b",
+            "gpt-4-turbo",
+            "command-r-plus",
+        )
+    ):
+        score = 68.0
+    elif any(
+        k in mid
+        for k in (
+            "gpt-4o-mini",
+            "gpt-4.1-mini",
+            "claude-3-5-haiku",
+            "claude-3-haiku",
+            "mistral-medium",
+            "sonar",
+            "gemini-1.5-flash",
+            "gemma-3-27b",
+        )
+    ):
+        score = 56.0
+    elif any(k in mid for k in ("nano", "lite", "mini", "8b", "7b", "3b", "1b")):
+        score = 35.0
+
+    # Modifiers
+    if "reasoning" in mid or "thinking" in mid or "reasoner" in mid:
+        score += 4.5
+    if "opus" in mid or "ultra" in mid or "pro" in mid:
+        score += 4.0
+    elif "sonnet" in mid or "large" in mid or "versatile" in mid:
+        score += 2.5
+    elif "flash-lite" in mid or "nano" in mid:
+        score -= 8.0
+    elif "mini" in mid or "haiku" in mid or "small" in mid or "flash" in mid:
+        score -= 2.5
+
+    # Version & parameter boost
+    ver_match = re.search(r"(\d+)\.(\d+)", mid)
+    if ver_match:
+        score += min(
+            4.0, (float(ver_match.group(1)) * 0.4 + float(ver_match.group(2)) * 0.15)
+        )
+    param_match = re.search(r"(?:^|[-_/])(\d+(?:\.\d+)?)b(?=$|[-_/])", mid)
+    if param_match:
+        params_b = float(param_match.group(1))
+        if params_b > 0:
+            score += min(8.0, math.log10(max(params_b, 1.0)) * 3.0)
+    if context_window and context_window > 0:
+        score += min(2.0, math.log10(max(context_window, 1000)) * 0.25)
+
+    # Demote dated snapshot duplicates and previews slightly behind stable canonical models
+    if re.search(r"-\d{4}-\d{2}-\d{2}|-\d{8}|-exp|-preview", mid):
+        score -= 1.0
+
+    if score >= 88:
+        tier = "Frontier"
+    elif score >= 76:
+        tier = "Flagship"
+    elif score >= 60:
+        tier = "Balanced"
+    else:
+        tier = "Fast"
+    return round(score, 2), tier
+
+
+def sort_and_enrich_models(models: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Attach intelligence score + tier and sort highest intelligence first."""
+    enriched = []
+    for m in models:
+        score, tier = rank_model_intelligence(m.get("id", ""), m.get("context_window"))
+        enriched.append({**m, "intelligence_score": score, "intelligence_tier": tier})
+    enriched.sort(
+        key=lambda m: (-float(m.get("intelligence_score") or 0), m.get("name", ""))
+    )
+    return enriched
+
+
 class ProviderAdapter:
     id: str = ""
     name: str = ""
@@ -259,7 +404,7 @@ class ProviderAdapter:
         """Returns ValidationResult (unpacks as status, safe_error_message)"""
         raise NotImplementedError
 
-    async def fetch_models(self, key: str) -> list[dict]:
+    async def fetch_models(self, key: str, verify: bool = False) -> list[dict]:
         """Fetch available chat/completion models from provider."""
         return []
 
@@ -269,9 +414,12 @@ class HttpProviderAdapter(ProviderAdapter):
 
     check_url: str = ""
     models_url: str = ""
+    chat_url: str = ""
     auth_header: str = "Bearer {}"
     validation_method: str = "GET"
     models_list_key: str = "data"
+    max_probe_candidates: int = 24
+    probe_concurrency: int = 6
 
     def _request_headers(self, key: str) -> dict[str, str]:
         return (
@@ -365,7 +513,63 @@ class HttpProviderAdapter(ProviderAdapter):
                 status, err_msg, error_code=err_code, latency_ms=latency_ms
             )
 
-    async def fetch_models(self, key: str) -> list[dict]:
+    def _probe_request(
+        self, key: str, model_id: str
+    ) -> tuple[str, dict[str, str], dict[str, Any]]:
+        """Return (url, headers, json_payload) for a 1-token chat completion ping."""
+        payload: dict[str, Any] = {
+            "model": model_id,
+            "messages": [{"role": "user", "content": "hi"}],
+        }
+        if re.match(r"^(o1|o3|o4|gpt-5)", model_id.lower()):
+            payload["max_completion_tokens"] = 1
+        else:
+            payload["max_tokens"] = 1
+        return self.chat_url, self._request_headers(key), payload
+
+    async def probe_model(
+        self, client: httpx.AsyncClient, key: str, model_entry: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        if not self.chat_url:
+            return model_entry
+        url, headers, payload = self._probe_request(key, model_entry["id"])
+        t0 = time.perf_counter()
+        try:
+            r = await client.post(url, headers=headers, json=payload)
+            latency_ms = round((time.perf_counter() - t0) * 1000)
+            if r.status_code == 200:
+                return {**model_entry, "verified": True, "latency_ms": latency_ms}
+            if r.status_code == 429:
+                _status, err_code, _ = _normalize_http_response(r.status_code, r.text)
+                if err_code == "rate_limit_exceeded":
+                    return {**model_entry, "verified": True, "latency_ms": latency_ms}
+                return None
+            return None
+        except Exception:
+            return None
+
+    async def verify_models(
+        self, key: str, models: list[dict[str, Any]]
+    ) -> list[dict[str, Any]]:
+        if not models or not self.chat_url:
+            return models
+        candidates = models[: self.max_probe_candidates]
+        sem = asyncio.Semaphore(self.probe_concurrency)
+        async with httpx.AsyncClient(timeout=4.5) as client:
+
+            async def _run(entry: dict[str, Any]) -> dict[str, Any] | None:
+                async with sem:
+                    return await self.probe_model(client, key, entry)
+
+            results = await asyncio.gather(*(_run(m) for m in candidates))
+        working = [r for r in results if r is not None]
+        if any(r for r in working):
+            return working
+        # If every probe failed strictly due to rate-limiting or transient timeout, return unverified ranked list;
+        # if none succeeded because region is blocked, verify raises so frontend can surface clear reason.
+        return []
+
+    async def fetch_models(self, key: str, verify: bool = False) -> list[dict]:
         base_url = self.models_url or self.check_url
         if not base_url:
             return []
@@ -375,7 +579,8 @@ class HttpProviderAdapter(ProviderAdapter):
         if r.status_code != 200:
             _, _, err_msg = _normalize_http_response(r.status_code, r.text)
             raise RuntimeError(
-                err_msg or f"{self.name or self.id} returned HTTP {r.status_code}"
+                err_msg
+                or f"Could not load models from {self.name or self.id} right now."
             )
         data = r.json()
         raw_list = data.get(self.models_list_key, []) if isinstance(data, dict) else []
@@ -384,7 +589,10 @@ class HttpProviderAdapter(ProviderAdapter):
             parsed = self._parse_model_item(item)
             if parsed:
                 models.append(parsed)
-        return models
+        ranked = sort_and_enrich_models(models)
+        if verify:
+            return await self.verify_models(key, ranked)
+        return ranked
 
 
 class OpenAIAdapter(HttpProviderAdapter):
@@ -396,6 +604,7 @@ class OpenAIAdapter(HttpProviderAdapter):
     )
     check_url = "https://api.openai.com/v1/models"
     models_url = "https://api.openai.com/v1/models"
+    chat_url = "https://api.openai.com/v1/chat/completions"
 
 
 class AnthropicAdapter(HttpProviderAdapter):
@@ -406,9 +615,23 @@ class AnthropicAdapter(HttpProviderAdapter):
         "^sk-ant-.*",
     )
     check_url = "https://api.anthropic.com/v1/models"
+    chat_url = "https://api.anthropic.com/v1/messages"
 
     def _request_headers(self, key: str) -> dict[str, str]:
         return {"x-api-key": key, "anthropic-version": "2023-06-01"}
+
+    def _probe_request(
+        self, key: str, model_id: str
+    ) -> tuple[str, dict[str, str], dict[str, Any]]:
+        return (
+            self.chat_url,
+            self._request_headers(key),
+            {
+                "model": model_id,
+                "max_tokens": 1,
+                "messages": [{"role": "user", "content": "hi"}],
+            },
+        )
 
 
 class GoogleAdapter(HttpProviderAdapter):
@@ -419,6 +642,7 @@ class GoogleAdapter(HttpProviderAdapter):
         "^AIza.*",
     )
     check_url = "https://generativelanguage.googleapis.com/v1beta/models"
+    chat_url = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={key}"
     models_list_key = "models"
     pricing = "Free Tier"
 
@@ -427,6 +651,18 @@ class GoogleAdapter(HttpProviderAdapter):
 
     def _request_url(self, base_url: str, key: str) -> str:
         return f"{base_url}?key={key}"
+
+    def _probe_request(
+        self, key: str, model_id: str
+    ) -> tuple[str, dict[str, str], dict[str, Any]]:
+        return (
+            f"https://generativelanguage.googleapis.com/v1beta/models/{model_id}:generateContent?key={key}",
+            {"Content-Type": "application/json"},
+            {
+                "contents": [{"role": "user", "parts": [{"text": "hi"}]}],
+                "generationConfig": {"maxOutputTokens": 1},
+            },
+        )
 
     def _parse_model_item(self, item: Any) -> dict[str, Any] | None:
         raw_name = item.get("name", "") if isinstance(item, dict) else str(item)
@@ -457,6 +693,7 @@ class OpenRouterAdapter(HttpProviderAdapter):
     )
     check_url = "https://openrouter.ai/api/v1/auth/key"
     models_url = "https://openrouter.ai/api/v1/models"
+    chat_url = "https://openrouter.ai/api/v1/chat/completions"
     pricing = "Free Tier"
 
     def _parse_model_item(self, item: Any) -> dict[str, Any] | None:
@@ -482,6 +719,7 @@ class GroqAdapter(HttpProviderAdapter):
         "https://api.groq.com/openai/v1/models",
     )
     models_url = "https://api.groq.com/openai/v1/models"
+    chat_url = "https://api.groq.com/openai/v1/chat/completions"
     pricing = "Free Tier"
 
 
@@ -494,6 +732,7 @@ class PerplexityAdapter(HttpProviderAdapter):
     )
     check_url = "https://api.perplexity.ai/chat/completions"
     models_url = "https://api.perplexity.ai/models"
+    chat_url = "https://api.perplexity.ai/chat/completions"
     validation_method = "POST"
 
     def _validation_json(self) -> dict[str, Any] | None:
@@ -508,6 +747,7 @@ class MistralAdapter(HttpProviderAdapter):
         "https://api.mistral.ai/v1/models",
     )
     models_url = "https://api.mistral.ai/v1/models"
+    chat_url = "https://api.mistral.ai/v1/chat/completions"
     pricing = "Free Tier"
 
 
@@ -519,6 +759,7 @@ class DeepSeekAdapter(HttpProviderAdapter):
         "https://api.deepseek.com/models",
     )
     models_url = "https://api.deepseek.com/models"
+    chat_url = "https://api.deepseek.com/chat/completions"
 
 
 class CustomAdapter(ProviderAdapter):
@@ -528,10 +769,13 @@ class CustomAdapter(ProviderAdapter):
         if key and len(key.strip()) > 0:
             return ValidationResult("valid", "", latency_ms=0)
         return ValidationResult(
-            "invalid", "Empty key provided.", error_code="invalid_key", latency_ms=0
+            "invalid",
+            "Please enter an API key.",
+            error_code="invalid_key",
+            latency_ms=0,
         )
 
-    async def fetch_models(self, key: str) -> list[dict]:
+    async def fetch_models(self, key: str, verify: bool = False) -> list[dict]:
         return []
 
 

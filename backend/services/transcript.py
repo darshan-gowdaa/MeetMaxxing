@@ -3,9 +3,10 @@ Transcript ingestion service — normalizes extension caption data
 into a consistent speaker-tagged, timestamped format.
 """
 
+import asyncio
+from datetime import UTC, datetime
 import time
 import uuid
-from datetime import UTC, datetime
 
 from ..core.database import get_meeting_record, get_supabase_admin
 from ..core.redis_client import (
@@ -80,10 +81,31 @@ async def ingest_chunk(
     return chunk
 
 
+_checkpoint_locks: dict[str, asyncio.Lock] = {}
+_checkpoint_locks_loop: object = None
+_create_locks: dict[str, asyncio.Lock] = {}
+_create_locks_loop: object = None
+
+
+def _get_scoped_lock(
+    store: dict[str, asyncio.Lock], loop_attr: str, key: str
+) -> asyncio.Lock:
+    loop = asyncio.get_running_loop()
+    prev_loop = globals()[loop_attr]
+    if prev_loop is not loop:
+        store.clear()
+        globals()[loop_attr] = loop
+    lock = store.get(key)
+    if lock is None:
+        lock = asyncio.Lock()
+        store[key] = lock
+    return lock
+
+
 async def checkpoint_transcript_to_db(
     meeting_id: str, org_id: str | None = None, force: bool = False
 ) -> bool:
-    """Periodically persist in-flight MemoryRedis transcripts to Supabase so single-worker restarts don't drop live text."""
+    """Persist live transcript to Supabase under a per-meeting lock, preserving refined items."""
     import asyncio
 
     if not meeting_id:
@@ -100,35 +122,55 @@ async def checkpoint_transcript_to_db(
         _last_checkpoint[key] = (last_ts, last_count + 1)
         return False
 
-    utterances = await get_full_transcript(meeting_id, org_id=org_id)
-    if not utterances:
-        return False
-
-    supabase = get_supabase_admin()
-    target_uuid = meeting_id
-    if not is_valid_uuid(meeting_id):
-        record = await asyncio.to_thread(
-            lambda: get_meeting_record(supabase, meeting_id, org_id)
-        )
-        if record and record.get("id"):
-            target_uuid = record["id"]
-        else:
+    async with _get_scoped_lock(_checkpoint_locks, "_checkpoint_locks_loop", key):
+        utterances = await get_full_transcript(meeting_id, org_id=org_id)
+        if not utterances:
             return False
 
-    def _update():
-        q = (
-            supabase.table("meetings")
-            .update({"transcript_data": utterances})
-            .eq("id", target_uuid)
-            .eq("status", "active")
-        )
-        if org_id:
-            q = q.eq("org_id", org_id)
-        return q.execute()
+        supabase = get_supabase_admin()
+        target_uuid = meeting_id
+        existing_row = None
+        if not is_valid_uuid(meeting_id):
+            existing_row = await asyncio.to_thread(
+                lambda: get_meeting_record(
+                    supabase, meeting_id, org_id, active_only=True
+                )
+            )
+            if existing_row and existing_row.get("id"):
+                target_uuid = existing_row["id"]
+            else:
+                return False
+        else:
+            existing_row = await asyncio.to_thread(
+                lambda: get_meeting_record(
+                    supabase, target_uuid, org_id, active_only=True
+                )
+            )
+            if not existing_row:
+                return False
 
-    await asyncio.to_thread(_update)
-    _last_checkpoint[key] = (now, 0)
-    return True
+        existing_data = existing_row.get("transcript_data") or []
+        refined_items = [
+            c
+            for c in existing_data
+            if isinstance(c, dict) and c.get("source") == "refined"
+        ]
+        payload = utterances + refined_items if refined_items else utterances
+
+        def _update():
+            q = (
+                supabase.table("meetings")
+                .update({"transcript_data": payload})
+                .eq("id", target_uuid)
+                .eq("status", "active")
+            )
+            if org_id:
+                q = q.eq("org_id", org_id)
+            return q.execute()
+
+        await asyncio.to_thread(_update)
+        _last_checkpoint[key] = (now, 0)
+        return True
 
 
 async def persist_transcript_to_db(
@@ -207,7 +249,9 @@ def _close_stale_active_meetings_sync(
                         "status": next_status,
                         "end_at": row.get("end_at") or now.isoformat(),
                     }
-                ).eq("id", row["id"]).eq("org_id", org_id).execute()
+                ).eq("id", row["id"]).eq("org_id", org_id).eq(
+                    "status", "active"
+                ).execute()
             except Exception:
                 pass
         else:
@@ -270,56 +314,66 @@ async def create_meeting_record(
     )
 
     supabase = get_supabase_admin()
-    if clean_code:
+    lock_key = f"{org_id}:{clean_code or user_id}"
+    async with _get_scoped_lock(_create_locks, "_create_locks_loop", lock_key):
+        if clean_code:
+            try:
+                active_rows = await asyncio.to_thread(
+                    lambda: _close_stale_active_meetings_sync(supabase, org_id, user_id)
+                )
+                for row in active_rows:
+                    if (
+                        _matches_meet_code(row, clean_code)
+                        and not row.get("end_at")
+                        and (
+                            not user_id
+                            or not row.get("user_id")
+                            or row.get("user_id") == user_id
+                        )
+                        and row.get("id")
+                    ):
+                        await set_meeting_alias(row["id"], clean_code, org_id=org_id)
+                        return row
+            except Exception:
+                pass
+
+        meeting_id = str(uuid.uuid4())
+
+        insert_data = {
+            "id": meeting_id,
+            "org_id": org_id,
+            "user_id": user_id,
+            "title": final_title,
+            "attendees": attendees,
+            "start_at": datetime.now(UTC).isoformat(),
+            "status": "active",
+        }
+        if clean_code:
+            insert_data["google_meet_link"] = clean_code
+
         try:
-            active_rows = await asyncio.to_thread(
-                lambda: _close_stale_active_meetings_sync(supabase, org_id, user_id)
-            )
-            for row in active_rows:
-                if (
-                    _matches_meet_code(row, clean_code)
-                    and not row.get("end_at")
-                    and (
-                        not user_id
-                        or not row.get("user_id")
-                        or row.get("user_id") == user_id
-                    )
-                    and row.get("id")
-                ):
-                    await set_meeting_alias(row["id"], clean_code, org_id=org_id)
-                    return row
-        except Exception:
-            pass
-
-    meeting_id = str(uuid.uuid4())
-
-    insert_data = {
-        "id": meeting_id,
-        "org_id": org_id,
-        "user_id": user_id,
-        "title": final_title,
-        "attendees": attendees,
-        "start_at": datetime.now(UTC).isoformat(),
-        "status": "active",
-    }
-    if clean_code:
-        insert_data["google_meet_link"] = clean_code
-
-    try:
-        result = await asyncio.to_thread(
-            lambda: supabase.table("meetings").insert(insert_data).execute()
-        )
-    except Exception as e:
-        if "google_meet_link" in str(e):
-            insert_data.pop("google_meet_link", None)
             result = await asyncio.to_thread(
                 lambda: supabase.table("meetings").insert(insert_data).execute()
             )
-        else:
-            raise
+        except Exception as e:
+            if "google_meet_link" in str(e):
+                insert_data.pop("google_meet_link", None)
+                result = await asyncio.to_thread(
+                    lambda: supabase.table("meetings").insert(insert_data).execute()
+                )
+            elif clean_code and ("23505" in str(e) or "duplicate" in str(e).lower()):
+                existing = await get_active_meeting(
+                    org_id=org_id, user_id=user_id, meet_code=clean_code
+                )
+                if existing:
+                    await set_meeting_alias(existing["id"], clean_code, org_id=org_id)
+                    return existing
+                raise
+            else:
+                raise
 
-    if clean_code:
-        await clear_meeting_alias(clean_code, "", org_id=org_id)
-        await set_meeting_alias(meeting_id, clean_code, org_id=org_id)
+        if clean_code:
+            await clear_meeting_alias(clean_code, "", org_id=org_id)
+            await set_meeting_alias(meeting_id, clean_code, org_id=org_id)
 
-    return result.data[0] if result.data else {}
+        return result.data[0] if result.data else {}

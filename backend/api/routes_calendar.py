@@ -65,11 +65,7 @@ async def connect_calendar(
     if not settings.GOOGLE_CLIENT_ID:
         raise HTTPException(
             status_code=501,
-            detail=(
-                "Google OAuth not configured. Set GOOGLE_CLIENT_ID + GOOGLE_CLIENT_SECRET in .env, "
-                "then register https://meetmaxxing-api.onrender.com/calendar/callback as an Authorized Redirect URI "
-                "in Google Cloud Console."
-            ),
+            detail="Calendar integration is not available right now.",
         )
 
     state, eff_redirect = prepare_calendar_auth(
@@ -118,7 +114,10 @@ async def calendar_finalize(
     """Complete OAuth binding after verifying authenticated user matches state owner."""
     grant_id = str(payload.get("grant_id") or "").strip()
     if not grant_id:
-        raise HTTPException(status_code=400, detail="Missing grant_id")
+        raise HTTPException(
+            status_code=400,
+            detail="Your calendar connection link expired. Please try again.",
+        )
     supabase = get_supabase_admin()
     return await finalize_calendar_auth(grant_id, user, supabase)
 
@@ -167,8 +166,11 @@ async def create_calendar_test_event(user: dict = Depends(get_current_user)):
             "hangout_link": created.get("hangoutLink") or created.get("location"),
             "summary": created.get("summary"),
         }
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to create test event: {e}")
+    except Exception as exc:
+        logging.warning(f"Could not create test calendar event: {exc}")
+        raise HTTPException(
+            status_code=500, detail="Could not create test calendar event right now."
+        )
 
 
 # ── POST /calendar/preferences ────────────────────────────────────────────────

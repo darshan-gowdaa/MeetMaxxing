@@ -212,16 +212,12 @@ class GoogleCalendarOAuthService:
     @staticmethod
     def diagnostics(request: Request) -> dict[str, Any]:
         cid = settings.GOOGLE_CLIENT_ID or ""
-        preview = (
-            f"{cid[:10]}...{cid[-14:]}" if len(cid) > 24 else (cid or "not_configured")
-        )
         return {
             "status": (
                 "configured"
                 if bool(cid and settings.GOOGLE_CLIENT_SECRET)
                 else "incomplete"
             ),
-            "client_id_preview": preview,
             "active_redirect_uri": OAuthStateCodec.resolve_redirect_uri(request),
             "configured_redirect_uri": settings.GOOGLE_REDIRECT_URI,
             "required_authorized_redirect_uris": [
@@ -286,7 +282,10 @@ class GoogleCalendarOAuthService:
         if error:
             logging.warning(f"Google OAuth callback returned error: {error}")
             return cls._oauth_error_response(
-                is_browser, frontend_origin, error, f"Google OAuth error: {error}"
+                is_browser,
+                frontend_origin,
+                error,
+                "Calendar connection was canceled or denied.",
             )
         if not user_id:
             logging.warning(
@@ -296,14 +295,14 @@ class GoogleCalendarOAuthService:
                 is_browser,
                 frontend_origin,
                 "invalid_state",
-                "Invalid or expired OAuth state",
+                "Your calendar connection link expired. Please try connecting again.",
             )
         if not code:
             return cls._oauth_error_response(
                 is_browser,
                 frontend_origin,
                 "missing_code",
-                "Missing authorization code",
+                "Calendar authorization was incomplete. Please try connecting again.",
             )
 
         try:
@@ -319,8 +318,8 @@ class GoogleCalendarOAuthService:
             return cls._oauth_error_response(
                 is_browser,
                 frontend_origin,
-                str(e),
-                f"Calendar auth failed. Please try again or check your credentials: {e}",
+                "auth_failed",
+                "Calendar connection failed. Please try connecting again.",
             )
 
         tokens_to_store = dict(tokens)
@@ -338,7 +337,7 @@ class GoogleCalendarOAuthService:
         return {
             "status": "pending",
             "grant_id": grant_id,
-            "message": "Call POST /calendar/finalize with Authorization header to complete binding",
+            "message": "Confirm calendar connection to finish setup.",
         }
 
     @staticmethod
@@ -346,10 +345,14 @@ class GoogleCalendarOAuthService:
         grant = await consume_pending_oauth_grant(grant_id)
         if not grant:
             raise HTTPException(
-                status_code=400, detail="Invalid or expired OAuth grant"
+                status_code=400,
+                detail="Your calendar connection link expired. Please try again.",
             )
         if grant.get("user_id") != user.get("user_id"):
-            raise HTTPException(status_code=403, detail="OAuth session user mismatch")
+            raise HTTPException(
+                status_code=403,
+                detail="This calendar session belongs to a different account.",
+            )
 
         tokens_to_store = grant.get("tokens") or {}
         repo = CalendarUserRepository(supabase)

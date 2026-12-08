@@ -159,6 +159,12 @@ def ensure_meeting_record(
                     "[DB] Failed to insert meeting in ensure_meeting_record: {}",
                     retry_e,
                 )
+        if "23505" in str(e) or "duplicate" in str(e).lower():
+            existing_active = get_meeting_record(
+                supabase, meeting_id, org_id, active_only=not is_uuid
+            )
+            if existing_active:
+                return existing_active
         raise RuntimeError(f"Failed to persist meeting record for {meeting_id}") from e
 
 

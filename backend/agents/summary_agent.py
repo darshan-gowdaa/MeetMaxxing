@@ -123,15 +123,15 @@ class SummaryAgent(BaseAgent):
                 result["action_items"] = []
             result.setdefault("follow_up", {"required": False})
             result["powered_by"] = powered_by
-        except Exception as e:
+        except Exception:
             result = {
                 "title": "",
-                "summary": "An error occurred while generating the meeting summary. Please try reprocessing.",
+                "summary": "Unable to generate the meeting summary right now. You can try again later.",
                 "decisions": [],
                 "action_items": [],
                 "follow_up": {"required": False},
-                "error": str(e)[:200],
-                "powered_by": "All LLM Fallbacks Failed",
+                "error": "summary_unavailable",
+                "powered_by": "MeetMaxxing AI",
             }
 
         result["meeting_id"] = meeting_id

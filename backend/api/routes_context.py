@@ -75,7 +75,9 @@ async def chat_context(req: ContextChatRequest, user: dict = Depends(get_current
         }
     except Exception as exc:
         logger.error("Error in chat_context: {}", exc, exc_info=True)
-        return {"answer": f"An error occurred: {exc!s}"}
+        return {
+            "answer": "Sorry, I couldn't answer that question right now. Please try again."
+        }
 
 
 class ContextClearRequest(BaseModel):

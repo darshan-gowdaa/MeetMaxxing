@@ -87,25 +87,26 @@ class LateJoinAgent(BaseAgent):
             result, _, powered_by = await self.call_llm_json(
                 prompt, bypass_cache=force, user_id=user_id
             )
-            if not result.get("recap"):
+            if isinstance(result, dict) and result.get("error"):
+                raise RuntimeError(str(result.get("error")))
+            if not result.get("recap") or "_raw" in result:
                 result = {
-                    "recap": result.get("_raw") or "Meeting in progress.",
+                    "recap": "Meeting in progress. Ask another quick recap in a moment.",
                     "key_decisions_so_far": [],
                     "current_topic": "General Discussion",
                     "who_said_what": [],
                 }
             else:
                 _CACHE.set(cache_key, result, ts=now)
-            result["powered_by"] = powered_by
+            result["powered_by"] = powered_by or "MeetMaxxing AI"
             return result
         except Exception as e:
             logger.error(f"[Late Join Agent] Error: {e}")
             return {
-                "recap": "Error generating recap due to API failure or rate limits.",
+                "recap": "Unable to generate a recap right now. Please try again in a moment.",
                 "key_decisions_so_far": [],
-                "current_topic": "Unknown",
+                "current_topic": "In progress",
                 "who_said_what": [],
-                "error": str(e),
             }
 
 

@@ -3,6 +3,7 @@
 import asyncio
 from datetime import UTC, datetime
 import hashlib
+import inspect
 import time
 from typing import Any
 
@@ -42,6 +43,7 @@ from ..services.api_keys_adapters import (
     get_cached_models,
     is_chat_model,
     set_cached_models,
+    sort_and_enrich_models,
 )
 
 __all__ = [
@@ -76,6 +78,9 @@ __all__ = [
 
 router = APIRouter(prefix="/api-keys", tags=["api_keys"])
 
+# Browser-verified live model fallback cache per (user_id, provider_id)
+_BROWSER_VERIFIED_MODELS: dict[tuple[str, str], list[dict]] = {}
+
 
 class ProviderKeyPayload(BaseModel):
     provider_id: str
@@ -86,7 +91,7 @@ class ProviderKeyPayload(BaseModel):
         pid = (self.provider_id or "").strip().lower()
         secret = (self.api_key or self.key or "").strip()
         if not pid or not secret:
-            raise HTTPException(400, "Missing provider_id or api_key")
+            raise HTTPException(400, "Select a provider and enter your API key.")
         return pid, secret
 
 
@@ -116,7 +121,7 @@ class ApiKeyManager:
         return (
             "valid" if provider else "invalid",
             "",
-            "" if provider else "Unknown provider",
+            "" if provider else "Unsupported AI provider.",
             round((time.perf_counter() - t0) * 1000),
         )
 
@@ -134,21 +139,41 @@ class ApiKeyManager:
 
     @staticmethod
     async def fetch_models_cached(
-        provider: Any, provider_id: str, secret: str
+        provider: Any,
+        provider_id: str,
+        secret: str,
+        *,
+        verify: bool = False,
+        refresh: bool = False,
+        user_id: str = "",
     ) -> list[dict]:
-        cache_key = f"{provider_id}:{hashlib.sha256(secret.encode()).hexdigest()[:16]}"
-        cached = get_cached_models(cache_key)
-        if cached is not None:
-            return cached
+        mode_tag = "verified" if verify else "listed"
+        cache_key = f"{provider_id}:{mode_tag}:{hashlib.sha256(secret.encode()).hexdigest()[:16]}"
+        if not refresh:
+            cached = get_cached_models(cache_key)
+            if cached is not None:
+                return cached
         try:
-            models = await provider.fetch_models(secret)
+            sig = inspect.signature(provider.fetch_models)
+            if "verify" in sig.parameters:
+                models = await provider.fetch_models(secret, verify=verify)
+            else:
+                models = await provider.fetch_models(secret)
+            models = sort_and_enrich_models(models)
             set_cached_models(cache_key, models)
+            if verify and models and user_id:
+                _BROWSER_VERIFIED_MODELS[(user_id, provider_id)] = models
             return models
         except Exception as exc:
+            if user_id and (user_id, provider_id) in _BROWSER_VERIFIED_MODELS:
+                return _BROWSER_VERIFIED_MODELS[(user_id, provider_id)]
             logger.error(
                 "[BYOK] Error fetching models for provider {}: {}", provider_id, exc
             )
-            raise HTTPException(502, f"Failed to fetch models from provider: {exc}")
+            raise HTTPException(
+                502,
+                "Could not load models from this provider right now. Check your key or try again.",
+            )
 
 
 async def async_status_check(
@@ -157,6 +182,7 @@ async def async_status_check(
     plaintext_key: str,
     *,
     preserve_if_location_blocked: bool = False,
+    user_id: str = "",
 ):
     provider = REGISTRY.get(provider_id)
     status, err_code, error_msg, _ = await ApiKeyManager.validate_with_provider(
@@ -169,6 +195,8 @@ async def async_status_check(
         await asyncio.to_thread(
             ApiKeyManager.persist_key_status, supabase, key_id, status, error_msg
         )
+        if user_id:
+            invalidate_user_byok_cache(user_id)
     except Exception as exc:
         logger.warning("[BYOK] Background status update failed for {}: {}", key_id, exc)
 
@@ -186,7 +214,7 @@ async def test_key_preflight(
             "status": "invalid",
             "latency_ms": 0,
             "error_code": "unknown_provider",
-            "error": f"Unknown provider: {provider_id}",
+            "error": "Unsupported AI provider.",
         }
     try:
         (
@@ -216,38 +244,48 @@ async def test_key_preflight(
 
 @router.post("/models")
 async def post_fetch_models(
-    req: FetchModelsRequest, user: dict = Depends(get_current_user)
+    req: FetchModelsRequest,
+    verify: bool = False,
+    user: dict = Depends(get_current_user),
 ):
     """Fetch available models with an unsaved key during preflight modal testing."""
     provider_id, api_key = req.require_valid()
     provider = REGISTRY.get(provider_id)
     if not provider:
-        raise HTTPException(404, f"Unknown provider: {provider_id}")
+        raise HTTPException(404, "Unsupported AI provider.")
     return {
         "models": await ApiKeyManager.fetch_models_cached(
-            provider, provider_id, api_key
+            provider, provider_id, api_key, verify=verify, user_id=user["user_id"]
         )
     }
 
 
-async def _fetch_user_models_for_provider(provider_id: str, user_id: str) -> dict:
+async def _fetch_user_models_for_provider(
+    provider_id: str,
+    user_id: str,
+    *,
+    verify: bool = False,
+    refresh: bool = False,
+) -> dict:
     pid = provider_id.strip().lower()
     provider = REGISTRY.get(pid)
     if not provider:
-        raise HTTPException(404, f"Unknown provider: {pid}")
+        raise HTTPException(404, "Unsupported AI provider.")
 
-    res = (
-        get_supabase_admin()
-        .table("user_api_keys")
-        .select("*")
-        .eq("user_id", user_id)
-        .eq("provider_id", pid)
-        .neq("status", "invalid")
-        .execute()
+    res = await asyncio.to_thread(
+        lambda: (
+            get_supabase_admin()
+            .table("user_api_keys")
+            .select("*")
+            .eq("user_id", user_id)
+            .eq("provider_id", pid)
+            .neq("status", "invalid")
+            .execute()
+        )
     )
     keys = res.data or []
     if not keys:
-        raise HTTPException(404, f"No active API key found for provider '{pid}'")
+        raise HTTPException(404, "No active key is saved for this provider yet.")
 
     ordered_keys = sorted(
         keys, key=lambda k: bool(k.get("is_default_for_provider")), reverse=True
@@ -266,35 +304,52 @@ async def _fetch_user_models_for_provider(provider_id: str, user_id: str) -> dic
     if plaintext_key is None:
         raise HTTPException(
             400,
-            "Saved key could not be verified under active encryption config. Save a fresh key.",
+            "Saved key could not be verified. Please save a new key.",
         )
-    return {
-        "models": await ApiKeyManager.fetch_models_cached(provider, pid, plaintext_key)
-    }
+    models = await ApiKeyManager.fetch_models_cached(
+        provider, pid, plaintext_key, verify=verify, refresh=refresh, user_id=user_id
+    )
+    return {"models": models, "verified": verify}
 
 
 @router.get("/models")
-async def get_models_by_query(provider_id: str, user: dict = Depends(get_current_user)):
+async def get_models_by_query(
+    provider_id: str,
+    verify: bool = False,
+    refresh: bool = False,
+    user: dict = Depends(get_current_user),
+):
     """Fetch available models for a provider using user's saved key (query param)."""
-    return await _fetch_user_models_for_provider(provider_id, user["user_id"])
+    return await _fetch_user_models_for_provider(
+        provider_id, user["user_id"], verify=verify, refresh=refresh
+    )
 
 
 @router.get("/{provider_id}/models")
-async def get_models_by_path(provider_id: str, user: dict = Depends(get_current_user)):
+async def get_models_by_path(
+    provider_id: str,
+    verify: bool = False,
+    refresh: bool = False,
+    user: dict = Depends(get_current_user),
+):
     """Fetch available models for a provider using user's saved key (path param)."""
-    return await _fetch_user_models_for_provider(provider_id, user["user_id"])
+    return await _fetch_user_models_for_provider(
+        provider_id, user["user_id"], verify=verify, refresh=refresh
+    )
 
 
 @router.get("/")
 async def list_keys(user: dict = Depends(get_current_user)):
-    res = (
-        get_supabase_admin()
-        .table("user_api_keys")
-        .select(
-            "id, provider_id, label, last4, status, last_checked_at, last_error_message_safe, is_default_for_provider"
+    res = await asyncio.to_thread(
+        lambda: (
+            get_supabase_admin()
+            .table("user_api_keys")
+            .select(
+                "id, provider_id, label, last4, status, last_checked_at, last_error_message_safe, is_default_for_provider"
+            )
+            .eq("user_id", user["user_id"])
+            .execute()
         )
-        .eq("user_id", user["user_id"])
-        .execute()
     )
     return {"api_keys": res.data or []}
 
@@ -308,7 +363,7 @@ async def add_key(
     provider_id = str(data.get("provider_id") or "").strip().lower()
     key = data.get("key")
     if not provider_id or not key:
-        raise HTTPException(400, "Missing data")
+        raise HTTPException(400, "Select a provider and enter your API key.")
 
     try:
         raw_label = (data.get("label") or "").strip()
@@ -319,6 +374,21 @@ async def add_key(
         browser_verified = bool(
             data.get("browser_verified") and provider_id == "google"
         )
+
+        discovered = data.get("discovered_models")
+        if isinstance(discovered, list) and discovered:
+            normalized = []
+            for item in discovered:
+                if isinstance(item, dict) and item.get("id"):
+                    normalized.append(item)
+                elif isinstance(item, str) and item.strip():
+                    normalized.append(
+                        {"id": item.strip(), "name": format_model_name(item.strip())}
+                    )
+            if normalized:
+                _BROWSER_VERIFIED_MODELS[(user["user_id"], provider_id)] = (
+                    sort_and_enrich_models(normalized)
+                )
 
         enc_data = _encrypt_key(key)
         enc_data.update(
@@ -334,11 +404,13 @@ async def add_key(
                 ),
             }
         )
-        res = (
-            get_supabase_admin()
-            .table("user_api_keys")
-            .upsert(enc_data, on_conflict="user_id,provider_id,label")
-            .execute()
+        res = await asyncio.to_thread(
+            lambda: (
+                get_supabase_admin()
+                .table("user_api_keys")
+                .upsert(enc_data, on_conflict="user_id,provider_id,label")
+                .execute()
+            )
         )
         key_record = res.data[0]
         background_tasks.add_task(
@@ -347,6 +419,7 @@ async def add_key(
             provider_id,
             key,
             preserve_if_location_blocked=browser_verified,
+            user_id=user["user_id"],
         )
         invalidate_user_byok_cache(user["user_id"])
         return {
@@ -358,28 +431,32 @@ async def add_key(
         }
     except Exception as exc:
         logger.error("Error adding key: {}", exc)
-        raise HTTPException(500, "Internal Error while saving key")
+        raise HTTPException(500, "Could not save API key right now. Please try again.")
 
 
 @router.post("/{key_id}/check-status")
 async def check_status(key_id: str, user: dict = Depends(get_current_user)):
     supabase = get_supabase_admin()
-    res = (
-        supabase.table("user_api_keys")
-        .select("*")
-        .eq("id", key_id)
-        .eq("user_id", user["user_id"])
-        .execute()
+    res = await asyncio.to_thread(
+        lambda: (
+            supabase.table("user_api_keys")
+            .select("*")
+            .eq("id", key_id)
+            .eq("user_id", user["user_id"])
+            .execute()
+        )
     )
     if not res.data:
-        raise HTTPException(404, "Not found")
+        raise HTTPException(404, "Key not found.")
 
     try:
         pt = _decrypt_key(res.data[0])
     except Exception as exc:
         logger.warning("[BYOK] Check-status decrypt mismatch for {}: {}", key_id, exc)
-        err_msg = "Saved credential is no longer valid under the active encryption key."
-        ApiKeyManager.persist_key_status(supabase, key_id, "invalid", err_msg)
+        err_msg = "Saved key is no longer valid. Please save a new key."
+        await asyncio.to_thread(
+            ApiKeyManager.persist_key_status, supabase, key_id, "invalid", err_msg
+        )
         invalidate_user_byok_cache(user["user_id"])
         return {"status": "invalid", "error": err_msg, "latency_ms": 0}
 
@@ -387,16 +464,25 @@ async def check_status(key_id: str, user: dict = Depends(get_current_user)):
     status, _err_code, err, latency_ms = await ApiKeyManager.validate_with_provider(
         provider, pt
     )
-    ApiKeyManager.persist_key_status(supabase, key_id, status, err)
+    await asyncio.to_thread(
+        ApiKeyManager.persist_key_status, supabase, key_id, status, err
+    )
     invalidate_user_byok_cache(user["user_id"])
     return {"status": status, "error": err, "latency_ms": latency_ms}
 
 
 @router.delete("/{key_id}")
 async def delete_key(key_id: str, user: dict = Depends(get_current_user)):
-    get_supabase_admin().table("user_api_keys").delete().eq("id", key_id).eq(
-        "user_id", user["user_id"]
-    ).execute()
+    await asyncio.to_thread(
+        lambda: (
+            get_supabase_admin()
+            .table("user_api_keys")
+            .delete()
+            .eq("id", key_id)
+            .eq("user_id", user["user_id"])
+            .execute()
+        )
+    )
     invalidate_user_byok_cache(user["user_id"])
     return {"status": "deleted"}
 
@@ -419,29 +505,36 @@ async def get_providers():
 
 @router.get("/model-preferences")
 async def get_model_preferences(user: dict = Depends(get_current_user)):
-    res = (
-        get_supabase_admin()
-        .table("user_model_preferences")
-        .select("*")
-        .eq("user_id", user["user_id"])
-        .eq("feature_scope", "default_chat")
-        .execute()
+    res = await asyncio.to_thread(
+        lambda: (
+            get_supabase_admin()
+            .table("user_model_preferences")
+            .select("*")
+            .eq("user_id", user["user_id"])
+            .eq("feature_scope", "default_chat")
+            .execute()
+        )
     )
     data = dict(res.data[0]) if res.data else {"mode": "manual", "model_id": ""}
     byok_cfg = await resolve_user_byok(user["user_id"])
+    mode = data.get("mode", "manual")
     if byok_cfg:
         data["active_label"] = (
-            f"BYOK: {byok_cfg['provider'].capitalize()} ({byok_cfg['model'] or 'default'})"
+            f"Custom Key: {byok_cfg['provider'].capitalize()} ({byok_cfg['model'] or 'default'})"
         )
         data["is_byok"] = True
+        data["has_active_key"] = True
+        data["missing_byok_key"] = False
         data["resolved_provider"] = byok_cfg["provider"]
     else:
         data["active_label"] = (
             "MeetMaxxing AI (Default)"
-            if data.get("mode", "manual") == "smart"
-            else "MeetMaxxing AI (No key connected)"
+            if mode == "smart"
+            else "Custom Key needed — configure a key"
         )
         data["is_byok"] = False
+        data["has_active_key"] = False
+        data["missing_byok_key"] = mode == "manual"
         data["resolved_provider"] = "default"
     return data
 
@@ -458,11 +551,13 @@ async def update_model_preferences(
     if updates.get("provider_credential_id") is not None:
         data["provider_credential_id"] = updates["provider_credential_id"] or None
 
-    res = (
-        get_supabase_admin()
-        .table("user_model_preferences")
-        .upsert(data, on_conflict="user_id,feature_scope")
-        .execute()
+    res = await asyncio.to_thread(
+        lambda: (
+            get_supabase_admin()
+            .table("user_model_preferences")
+            .upsert(data, on_conflict="user_id,feature_scope")
+            .execute()
+        )
     )
     invalidate_user_byok_cache(user["user_id"])
     return res.data[0] if res.data else {}

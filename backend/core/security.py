@@ -5,40 +5,41 @@ Security middleware and production hardening utilities.
 import time
 from collections import defaultdict, deque
 
-from fastapi import Request, status
+from fastapi import status
 from fastapi.responses import JSONResponse
 from loguru import logger
-from starlette.middleware.base import BaseHTTPMiddleware
 
 from .config import settings
 
 
-class RateLimitMiddleware(BaseHTTPMiddleware):
-    """
-    Per-IP sliding-window rate limiter for public/ingestion endpoints.
-    Prevents DoS abuse of unauthenticated or high-frequency routes.
-    """
+class RateLimitMiddleware:
+    """Pure ASGI sliding-window rate limiter for public and ingestion endpoints."""
 
-    # Tuples of (window_seconds, max_requests)
-    _INGESTION_LIMIT = (60, 120)  # 120 req/min on transcript ingest
-    _DEFAULT_LIMIT = (60, 300)  # 300 req/min everywhere else
-    _STRICT_LIMIT = (60, 30)  # 30 req/min on auth routes
+    _INGESTION_LIMIT = (60, 120)
+    _DEFAULT_LIMIT = (60, 300)
+    _STRICT_LIMIT = (60, 30)
 
     _STRICT_PREFIXES = ("/api/auth/",)
     _INGESTION_PREFIXES = ("/ingest/",)
 
     def __init__(self, app):
-        super().__init__(app)
-        # ip -> list of timestamps
+        self.app = app
         self._windows: dict[str, deque[float]] = defaultdict(deque)
         self._last_pruned: float = time.time()
 
-    def _get_client_ip(self, request: Request) -> str:
-        # Honour X-Forwarded-For from reverse proxy (Render/Vercel)
-        xff = request.headers.get("x-forwarded-for")
+    @staticmethod
+    def _get_header(headers: list[tuple[bytes, bytes]], name: bytes) -> str:
+        for k, v in headers:
+            if k.lower() == name:
+                return v.decode("latin-1")
+        return ""
+
+    def _get_client_ip(self, scope: dict, headers: list[tuple[bytes, bytes]]) -> str:
+        xff = self._get_header(headers, b"x-forwarded-for")
         if xff:
             return xff.split(",")[0].strip()
-        return request.client.host if request.client else "unknown"
+        client = scope.get("client")
+        return client[0] if client else "unknown"
 
     def _limit_for(self, path: str) -> tuple[int, int]:
         for prefix in self._STRICT_PREFIXES:
@@ -49,20 +50,25 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
                 return self._INGESTION_LIMIT
         return self._DEFAULT_LIMIT
 
-    async def dispatch(self, request: Request, call_next):
-        if request.method == "OPTIONS":
-            return await call_next(request)
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
 
-        # Skip WebSocket upgrades — they use their own connection lifecycle
-        if request.headers.get("upgrade", "").lower() == "websocket":
-            return await call_next(request)
+        method = scope.get("method", "GET")
+        headers = scope.get("headers") or []
+        if (
+            method == "OPTIONS"
+            or self._get_header(headers, b"upgrade").lower() == "websocket"
+        ):
+            await self.app(scope, receive, send)
+            return
 
-        ip = self._get_client_ip(request)
-        path = request.url.path
+        ip = self._get_client_ip(scope, headers)
+        path = scope.get("path", "/")
         window_s, max_req = self._limit_for(path)
 
         now = time.time()
-        # Periodic prune to prevent unbounded growth of inactive client IPs
         if now - self._last_pruned > 300.0 or len(self._windows) > 5000:
             self._last_pruned = now
             stale_ips = [
@@ -75,21 +81,23 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
 
         cutoff = now - window_s
         hits = self._windows[ip]
-
-        # Prune expired timestamps
         while hits and hits[0] < cutoff:
             hits.popleft()
 
         if len(hits) >= max_req:
             logger.warning("Rate limit exceeded: ip={} path={}", ip, path)
-            return JSONResponse(
+            resp = JSONResponse(
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                content={"detail": "Too many requests. Please slow down."},
+                content={
+                    "detail": "Too many requests right now. Please wait a moment and try again."
+                },
                 headers={"Retry-After": str(window_s)},
             )
+            await resp(scope, receive, send)
+            return
 
         hits.append(now)
-        return await call_next(request)
+        await self.app(scope, receive, send)
 
 
 def validate_production_secrets() -> None:

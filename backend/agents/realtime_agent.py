@@ -153,18 +153,20 @@ class RealtimeAgent(BaseAgent):
             result, _, powered_by = await self.call_llm_json(
                 prompt, bypass_cache=force, user_id=user_id
             )
+            if isinstance(result, dict) and result.get("error"):
+                raise RuntimeError(str(result.get("error")))
         except Exception as e:
             logger.error("[Realtime Agent] LLM failed: {}", e)
             if cached and cached.get("suggestions"):
                 return cached
             return {
                 "meeting_id": meeting_id,
-                "error": "AI temporarily unavailable. Insights will auto-refresh shortly.",
-                "suggestions": ["Listening for conversation updates..."],
+                "error": "Suggestions are temporarily unavailable. Please try again in a moment.",
+                "suggestions": [],
                 "risks": [],
-                "next_questions": ["Waiting for discussion context..."],
+                "next_questions": [],
                 "transcript_chunks": len(chunks),
-                "powered_by": "Error",
+                "powered_by": "MeetMaxxing AI",
             }
 
         from ..services.guardrails import validate_realtime_output
@@ -189,7 +191,7 @@ class RealtimeAgent(BaseAgent):
                 ],
             ),
             "transcript_chunks": len(chunks),
-            "powered_by": powered_by or "Unknown API",
+            "powered_by": powered_by or "MeetMaxxing AI",
         }
         _CACHE.set(cache_key, res, count=len(chunks), ts=now)
         return res

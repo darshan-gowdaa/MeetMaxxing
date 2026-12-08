@@ -94,10 +94,10 @@ class SchedulerAgent(BaseAgent):
             event_plan, _, powered_by = await self.call_llm_json(
                 prompt, user_id=user_id
             )
-        except Exception as e:
+        except Exception:
             return {
                 "scheduled": False,
-                "reason": f"AI error during scheduling: {str(e)[:150]}",
+                "reason": "Unable to schedule follow-up automatically.",
             }
 
         event_start = self._resolve_start_dt(event_plan)
@@ -160,7 +160,10 @@ class SchedulerAgent(BaseAgent):
             }
         except Exception as e:
             logger.error(f"[Scheduler Agent] Failed to create calendar event: {e}")
-            return {"scheduled": False, "reason": f"Calendar API error: {e!s}"}
+            return {
+                "scheduled": False,
+                "reason": "Could not add follow-up event to Google Calendar.",
+            }
 
 
 _AGENT = SchedulerAgent()

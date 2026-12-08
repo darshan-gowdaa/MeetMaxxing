@@ -364,8 +364,9 @@ class UserSettingsRepository:
             return self.supabase.table("users").upsert(insert_data).execute()
         except Exception as exc:
             if "theme" not in payload:
+                logger.error(f"[Settings] Persist failed: {exc}")
                 raise HTTPException(
-                    status_code=500, detail=f"Failed to update settings: {exc}"
+                    status_code=500, detail="Unable to save settings right now."
                 )
             fallback = {k: v for k, v in payload.items() if k != "theme"}
             try:
@@ -380,8 +381,9 @@ class UserSettingsRepository:
                 fallback.setdefault("email", self.resolve_auth_email(user_id))
                 return self.supabase.table("users").upsert(fallback).execute()
             except Exception as e2:
+                logger.error(f"[Settings] Fallback persist failed: {e2}")
                 raise HTTPException(
-                    status_code=500, detail=f"Failed to update settings: {e2}"
+                    status_code=500, detail="Unable to save settings right now."
                 )
 
 
@@ -473,10 +475,11 @@ class SettingsService:
                 body = await request.json()
                 if isinstance(body, dict) and body.get("avatar_url") is not None:
                     return body.get("avatar_url")
-            except Exception as e:
+            except Exception:
                 if "application/json" in content_type:
                     raise HTTPException(
-                        status_code=400, detail=f"Invalid JSON payload: {e}"
+                        status_code=400,
+                        detail="Invalid upload format. Please try again.",
                     )
 
         try:
@@ -487,16 +490,18 @@ class SettingsService:
             return form.get("avatar_url")
         except HTTPException:
             raise
-        except Exception as e:
+        except Exception:
             if strict:
-                raise HTTPException(status_code=400, detail=f"Invalid form data: {e}")
+                raise HTTPException(
+                    status_code=400, detail="Invalid upload format. Please try again."
+                )
             return None
 
     async def process_avatar(self, user_id: str, request: Request) -> dict[str, Any]:
         avatar_url = await self._extract_avatar_url(user_id, request)
         if not avatar_url or not str(avatar_url).strip():
             raise HTTPException(
-                status_code=400, detail="avatar_url or file is required"
+                status_code=400, detail="Please choose an image or avatar link."
             )
         avatar_url = str(avatar_url).strip()
 
@@ -510,7 +515,7 @@ class SettingsService:
         except HTTPException as exc:
             logger.error(f"[Avatar] Failed updating users notifications: {exc.detail}")
             raise HTTPException(
-                status_code=500, detail=f"Failed to update avatar: {exc.detail}"
+                status_code=500, detail="Unable to update profile picture right now."
             )
         self.repo.sync_auth_metadata(user_id, {"avatar_url": avatar_url})
         return {"avatar_url": avatar_url, "success": True}

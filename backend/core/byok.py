@@ -20,6 +20,7 @@ _BYOK_CACHE: TTLCache[str, tuple[float, dict[str, Any] | None]] = TTLCache(
     maxsize=1000, ttl=30.0
 )
 _CACHE_TTL_SECONDS = 30.0
+_BYOK_EPOCHS: dict[str, int] = {}
 
 _PROVIDER_PREFIX_RULES: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = (
     ("openrouter", ("openrouter/",), (":free",)),
@@ -158,6 +159,7 @@ class ByokResolver:
             return None
 
         now = time.time()
+        epoch = _BYOK_EPOCHS.get(user_id, 0)
         if user_id in _BYOK_CACHE:
             ts, cached_val = _BYOK_CACHE[user_id]
             if now - ts < _CACHE_TTL_SECONDS:
@@ -176,7 +178,8 @@ class ByokResolver:
             )
             prefs = pref_res.data[0] if pref_res.data else None
             if not prefs or prefs.get("mode") != "manual":
-                _BYOK_CACHE[user_id] = (now, None)
+                if _BYOK_EPOCHS.get(user_id, 0) == epoch:
+                    _BYOK_CACHE[user_id] = (now, None)
                 return None
 
             chosen_model = (prefs.get("model_id") or "").strip()
@@ -197,7 +200,8 @@ class ByokResolver:
                 keys, inferred, pref_cred_id
             )
             if not target:
-                _BYOK_CACHE[user_id] = (now, None)
+                if _BYOK_EPOCHS.get(user_id, 0) == epoch:
+                    _BYOK_CACHE[user_id] = (now, None)
                 return None
 
             resolved = {
@@ -205,11 +209,13 @@ class ByokResolver:
                 "model": chosen_model,
                 "api_key": decrypt_key(target),
             }
-            _BYOK_CACHE[user_id] = (now, resolved)
+            if _BYOK_EPOCHS.get(user_id, 0) == epoch:
+                _BYOK_CACHE[user_id] = (now, resolved)
             return resolved
         except Exception as e:
             logger.warning("[BYOK] Failed to resolve user key: {}", e)
-            _BYOK_CACHE[user_id] = (now, None)
+            if _BYOK_EPOCHS.get(user_id, 0) == epoch:
+                _BYOK_CACHE[user_id] = (now, None)
             return None
 
 
@@ -435,6 +441,7 @@ resolve_user_byok = ByokResolver.resolve
 
 def invalidate_user_byok_cache(user_id: str) -> None:
     """Purge cached BYOK status when settings change."""
+    _BYOK_EPOCHS[user_id] = _BYOK_EPOCHS.get(user_id, 0) + 1
     _BYOK_CACHE.pop(user_id, None)
 
 

@@ -740,11 +740,59 @@ def test_preflight_location_unsupported_400(monkeypatch):
     assert '"status":' not in (data["error"] or "")
     assert "location" in (data["error"] or "").lower()
 
-    # Non-location 400 JSON extracts readable message cleanly without raw JSON slice
+    # Non-location 400 JSON extracts readable message cleanly without raw HTTP codes
     status, code, msg = _normalize_http_response(
         400,
         '{"error": {"code": 400, "message": "Model quota tier disabled.", "status": "INVALID_ARGUMENT"}}',
     )
     assert status == "invalid"
     assert code == "provider_error_400"
-    assert msg == "Provider error 400: Model quota tier disabled."
+    assert msg == "Model quota tier disabled."
+
+
+@pytest.mark.asyncio
+async def test_models_intelligence_sort_and_live_verify(monkeypatch):
+    """?verify=true probes models concurrently and excludes failing/inaccessible models."""
+
+    async def mock_get(self, url, headers=None):
+        return httpx.Response(
+            status_code=200,
+            json={
+                "data": [
+                    {"id": "gpt-4o-mini", "context_window": 128000},
+                    {"id": "o3", "context_window": 200000},
+                    {"id": "gpt-4o-dead", "context_window": 128000},
+                    {"id": "gpt-4o", "context_window": 128000},
+                ]
+            },
+            request=httpx.Request("GET", url),
+        )
+
+    async def mock_post(self, url, headers=None, json=None):
+        mid = (json or {}).get("model")
+        if mid == "gpt-4o-dead":
+            return httpx.Response(
+                404,
+                json={"error": {"message": "Not found"}},
+                request=httpx.Request("POST", url),
+            )
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": "hi"}}]},
+            request=httpx.Request("POST", url),
+        )
+
+    monkeypatch.setattr(httpx.AsyncClient, "get", mock_get)
+    monkeypatch.setattr(httpx.AsyncClient, "post", mock_post)
+
+    res = client.post(
+        "/api-keys/models?verify=true",
+        json={"provider_id": "openai", "api_key": "sk-verify-test"},
+    )
+    assert res.status_code == 200
+    models = res.json()["models"]
+    ids = [m["id"] for m in models]
+    assert "gpt-4o-dead" not in ids
+    assert ids[0] == "o3"
+    assert ids.index("gpt-4o") < ids.index("gpt-4o-mini")
+    assert all(m.get("verified") is True and "intelligence_tier" in m for m in models)

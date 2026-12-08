@@ -129,16 +129,28 @@ async def end_meeting(
     rec = require_scoped_meeting(
         meeting_id, user["org_id"], user["user_id"], create_if_missing=True
     )
-    supabase = get_supabase_admin()
     canonical_id = rec.get("id") or meeting_id
+    if rec.get("status") == "processing":
+        return {"status": "processing", "meeting_id": canonical_id}
+    supabase = get_supabase_admin()
     try:
         if rec and rec.get("id"):
-            supabase.table("meetings").update(
-                {
-                    "status": "processing",
-                    "end_at": rec.get("end_at") or datetime.now(UTC).isoformat(),
-                }
-            ).eq("id", rec["id"]).eq("org_id", user["org_id"]).execute()
+            upd = (
+                supabase.table("meetings")
+                .update(
+                    {
+                        "status": "processing",
+                        "end_at": rec.get("end_at") or datetime.now(UTC).isoformat(),
+                    }
+                )
+                .eq("id", rec["id"])
+                .eq("org_id", user["org_id"])
+                .execute()
+            )
+            if getattr(upd, "data", None) == []:
+                latest = get_meeting_record(supabase, rec["id"], user["org_id"])
+                if latest and latest.get("status") == "processing":
+                    return {"status": "processing", "meeting_id": canonical_id}
     except Exception:
         pass
 
@@ -165,6 +177,8 @@ async def reprocess_meeting(
     repo = ScopedSupabaseRepo(supabase, user)
     rec = repo.get_meeting_or_404(meeting_id)
     target_id = rec.get("id") or meeting_id
+    if rec.get("status") == "processing":
+        return {"status": "reprocessing", "meeting_id": target_id}
     supabase.table("meetings").update({"status": "processing"}).eq("id", target_id).eq(
         "org_id", user["org_id"]
     ).execute()
@@ -199,7 +213,7 @@ async def schedule_followup(
         )
     except ValueError:
         raise HTTPException(
-            status_code=400, detail="Invalid ISO format for start_datetime_iso."
+            status_code=400, detail="Please choose a valid date and time."
         )
 
     event_end = event_start + timedelta(minutes=req.duration_minutes)
@@ -223,7 +237,10 @@ async def schedule_followup(
         result = await create_calendar_event(calendar_payload, calendar_token)
     except Exception as exc:
         logger.error(f"Failed to create explicit calendar event: {exc}")
-        raise HTTPException(status_code=500, detail=str(exc))
+        raise HTTPException(
+            status_code=500,
+            detail="Could not schedule the follow-up meeting. Please try again.",
+        )
 
     schedule_result = {
         "scheduled": True,
@@ -248,18 +265,57 @@ async def refine_transcript(
     meeting_id: str,
     user: dict = Depends(get_current_user),
 ):
-    """Refine the transcript using AI."""
-    repo = ScopedSupabaseRepo(get_supabase_admin(), user)
+    """Refine the transcript using AI, merging safely with any newly ingested utterances."""
+    from ..services.transcript import _checkpoint_locks, _get_scoped_lock
+
+    supabase = get_supabase_admin()
+    repo = ScopedSupabaseRepo(supabase, user)
     meeting = repo.get_meeting_or_404(meeting_id)
+    if meeting.get("status") == "processing":
+        raise HTTPException(
+            status_code=409,
+            detail="Summary is still finishing. Please try again in a moment.",
+        )
     target_id = meeting.get("id") or meeting_id
     transcript_data = meeting.get("transcript_data") or []
     if not transcript_data:
-        raise HTTPException(status_code=400, detail="No transcript data found")
+        raise HTTPException(
+            status_code=400, detail="No transcript data is available yet."
+        )
 
     try:
         combined = await TranscriptRefiner.refine(transcript_data, user["user_id"])
-        await repo.update_scoped("meetings", target_id, {"transcript_data": combined})
+        lock_key = f"{user['org_id']}:{target_id}"
+        async with _get_scoped_lock(
+            _checkpoint_locks, "_checkpoint_locks_loop", lock_key
+        ):
+            fresh = get_meeting_record(supabase, target_id, user["org_id"]) or {}
+            latest_raw = [
+                c
+                for c in (fresh.get("transcript_data") or [])
+                if isinstance(c, dict) and c.get("source") != "refined"
+            ]
+            if latest_raw:
+                existing_ids = {
+                    c.get("id")
+                    for c in combined
+                    if isinstance(c, dict)
+                    and c.get("source") != "refined"
+                    and c.get("id")
+                }
+                for item in latest_raw:
+                    if item.get("id") and item.get("id") not in existing_ids:
+                        if not item.get("source"):
+                            item["source"] = "dom"
+                        combined.append(item)
+            await repo.update_scoped(
+                "meetings", target_id, {"transcript_data": combined}
+            )
         return {"status": "success", "transcript_data": combined}
+    except HTTPException:
+        raise
     except Exception as exc:
         logger.error(f"Failed to refine transcript: {exc}")
-        raise HTTPException(status_code=500, detail="Failed to refine transcript")
+        raise HTTPException(
+            status_code=500, detail="Could not refine transcript right now."
+        )

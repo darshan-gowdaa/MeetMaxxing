@@ -550,27 +550,27 @@ class LLMRouter:
     ) -> tuple[str, str]:
         is_rate_limit = any("429" in e or "RESOURCE_EXHAUSTED" in e for e in errors)
         err_msg = (
-            "Rate limit reached on AI providers. Retrying shortly."
+            "AI requests are temporarily busy. Please wait a moment and try again."
             if is_rate_limit
-            else "AI services unavailable. Please check configuration."
+            else "AI assistant is temporarily unavailable. Please try again shortly."
         )
         if not response_format_json:
-            return err_msg, "API Error"
-        mock = {
+            return err_msg, "MeetMaxxing AI"
+        fallback_payload = {
             "error": err_msg,
-            "error_type": "QUOTA_EXCEEDED" if is_rate_limit else "API_ERROR",
+            "error_type": "QUOTA_EXCEEDED" if is_rate_limit else "UNAVAILABLE",
             "recap": err_msg,
             "key_decisions_so_far": [],
-            "current_topic": "Unknown",
+            "current_topic": "In progress",
             "who_said_what": [],
-            "suggestions": [err_msg],
-            "next_questions": [err_msg],
+            "suggestions": [],
+            "next_questions": [],
             "summary": err_msg,
             "decisions": [],
             "action_items": [],
-            "follow_up": {"required": False, "reason": "Mock"},
+            "follow_up": {"required": False, "reason": "No follow-up needed"},
         }
-        return json.dumps(mock), "API Error"
+        return json.dumps(fallback_payload), "MeetMaxxing AI"
 
     async def generate(
         self,

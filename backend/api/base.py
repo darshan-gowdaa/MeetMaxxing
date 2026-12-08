@@ -329,7 +329,7 @@ class ContextVectorRepository:
         point_ids = [pt.id for pt in points]
         if not point_ids:
             raise HTTPException(
-                status_code=404, detail=f"No points found for file '{old_filename}'"
+                status_code=404, detail=f"File '{old_filename}' not found."
             )
         await client.set_payload(
             collection_name=settings.QDRANT_COLLECTION,

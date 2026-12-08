@@ -6,15 +6,22 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 import logging
 import re
-from typing import Any
+from typing import Any, ClassVar
 import urllib.parse
 import uuid
 
 import httpx
 
 from ..agents.orchestrator import AgentTrigger, dispatch
-from ..core.database import ensure_meeting_record, get_supabase_admin
-from ..core.redis_client import clear_meeting_alias, get_full_transcript
+from ..core.database import (
+    ensure_meeting_record,
+    get_meeting_record,
+    get_supabase_admin,
+)
+from ..core.redis_client import (
+    compare_and_clear_meeting_alias,
+    get_full_transcript,
+)
 from ..core.utils import generate_meeting_title, is_valid_uuid
 from ..memory.embeddings import chunk_transcript, embed_batch
 from ..memory.qdrant_client import delete_meeting_memories, upsert_memories
@@ -146,8 +153,7 @@ class FollowupScheduleHook(PostMeetingHook):
                 result: dict[str, Any] = {
                     "status": "skipped",
                     "reason": (
-                        "No Google Calendar OAuth token provided. Connect your Google "
-                        "Calendar in Settings to automatically send invites and follow-up reminders."
+                        "Connect Google Calendar in Settings to enable automatic scheduling and invites."
                     ),
                 }
             else:
@@ -290,24 +296,32 @@ class MeetingEndPipeline:
 
         old = ctx.meeting_row.get("transcript_data") or []
         if utterances and old:
-            seen_ids = {u.get("id") for u in old if u.get("id")}
+            seen_ids = {u.get("id") for u in old if isinstance(u, dict) and u.get("id")}
             merged = list(old)
-            merged.extend(
-                u for u in utterances if u.get("id") and u.get("id") not in seen_ids
-            )
+            for idx, u in enumerate(utterances):
+                if not isinstance(u, dict):
+                    continue
+                uid = u.get("id") or f"u-{idx}-{u.get('timestamp_ms', 0)}"
+                if uid not in seen_ids:
+                    seen_ids.add(uid)
+                    merged.append({**u, "id": uid})
             utterances = merged
         elif not utterances and old:
             utterances = list(old)
 
         if utterances:
             ai_times = {
-                u.get("timestamp_ms") for u in utterances if u.get("source") == "audio"
-            }
-            utterances = [
-                u
+                u.get("timestamp_ms")
                 for u in utterances
-                if u.get("source") == "audio" or u.get("timestamp_ms") not in ai_times
-            ]
+                if u.get("source") == "audio" and (u.get("timestamp_ms") or 0) > 0
+            }
+            if ai_times:
+                utterances = [
+                    u
+                    for u in utterances
+                    if u.get("source") == "audio"
+                    or u.get("timestamp_ms") not in ai_times
+                ]
 
         ctx.utterances = utterances
         if ctx.target_id and utterances:
@@ -405,11 +419,33 @@ class MeetingEndPipeline:
             or ""
         )
         if not final_sum_text and "error" in ctx.summary:
-            final_sum_text = ctx.summary["error"]
+            final_sum_text = "Unable to generate a summary right now. You can retry from the meeting page."
         if not final_sum_text:
             final_sum_text = "The meeting was brief with limited context, but it has been successfully logged."
 
-        ctx.final_title = await self._resolve_title(ctx, final_sum_text, fallback_title)
+        latest_row = await self.run_db(
+            lambda: get_meeting_record(ctx.supabase, ctx.target_id, ctx.org_id)
+        )
+        if not latest_row and is_valid_uuid(ctx.target_id):
+            logger.info(
+                "[Pipeline] Meeting %s deleted mid-pipeline; skipping final persistence.",
+                ctx.target_id,
+            )
+            ctx.summary["deleted_mid_pipeline"] = True
+            return
+
+        existing_title = (latest_row or {}).get("title") or ""
+        if (
+            existing_title
+            and existing_title.lower() not in _GENERIC_TITLES
+            and not existing_title.startswith("Meet - ")
+            and existing_title != fallback_title
+        ):
+            ctx.final_title = existing_title
+        else:
+            ctx.final_title = await self._resolve_title(
+                ctx, final_sum_text, fallback_title
+            )
         has_error = bool(ctx.summary.get("error"))
         final_status = (
             "no_transcript"
@@ -495,7 +531,27 @@ class MeetingEndPipeline:
         except Exception as e:
             logger.error(f"Failed to batch insert action items: {e}")
 
+    _PIPELINE_LOCKS: ClassVar[dict[str, asyncio.Lock]] = {}
+    _PIPELINE_LOCKS_LOOP: ClassVar[Any] = None
+
+    @classmethod
+    def _get_lock(cls, target_id: str) -> asyncio.Lock:
+        loop = asyncio.get_running_loop()
+        if cls._PIPELINE_LOCKS_LOOP is not loop:
+            cls._PIPELINE_LOCKS.clear()
+            cls._PIPELINE_LOCKS_LOOP = loop
+        lock = cls._PIPELINE_LOCKS.get(target_id)
+        if lock is None:
+            lock = asyncio.Lock()
+            cls._PIPELINE_LOCKS[target_id] = lock
+        return lock
+
     async def run(self, ctx: PipelineContext) -> None:
+        lock_key = f"{ctx.org_id}:{ctx.meeting_id}"
+        async with self._get_lock(lock_key):
+            await self._run_locked(ctx)
+
+    async def _run_locked(self, ctx: PipelineContext) -> None:
         try:
             ctx.meeting_row = ensure_meeting_record(
                 ctx.supabase, ctx.meeting_id, ctx.org_id, ctx.user_id, ctx.title
@@ -558,7 +614,7 @@ class MeetingEndPipeline:
             if ctx.summary.get("error"):
                 logger.error(f"Failed to generate summary: {ctx.summary['error']}")
                 ctx.summary["summary"] = (
-                    f"Error generating summary: {ctx.summary['error']}"
+                    "Unable to generate a summary right now. You can retry from the meeting page."
                 )
 
             raw_transcript = ctx.summary.pop("raw_transcript", "")
@@ -569,6 +625,8 @@ class MeetingEndPipeline:
             ctx.guardrail_score = guardrail_result.score
 
             await self._persist_meeting_and_actions(ctx, fallback_title)
+            if ctx.summary.get("deleted_mid_pipeline"):
+                return
 
             await asyncio.gather(
                 *(hook.execute(ctx) for hook in self.DEFAULT_HOOKS),
@@ -576,7 +634,7 @@ class MeetingEndPipeline:
             )
             if ctx.google_code or ctx.target_id:
                 try:
-                    await clear_meeting_alias(
+                    await compare_and_clear_meeting_alias(
                         ctx.google_code or "", ctx.target_id or "", org_id=ctx.org_id
                     )
                 except Exception:

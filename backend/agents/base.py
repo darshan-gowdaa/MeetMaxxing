@@ -8,6 +8,7 @@ import time
 from typing import Any
 
 from cachetools import TTLCache
+from loguru import logger
 
 from ..core.utils import parse_json_clean
 
@@ -210,19 +211,24 @@ class BaseRagAgent(BaseAgent):
 
         try:
             result, raw, powered_by = await self.call_llm_json(prompt, user_id=user_id)
-            if not result:
+            if isinstance(result, dict) and result.get("error"):
+                raise RuntimeError(str(result.get("error")))
+            if not result or "_raw" in result:
+                fallback_text = (
+                    result.get("_raw") if isinstance(result, dict) else ""
+                ) or raw.strip()
                 result = {
-                    "answer": raw.strip(),
+                    "answer": fallback_text or self.error_answer,
                     "confidence": "low",
                     "sources_used": [],
                 }
-        except Exception as e:
+        except Exception as exc:
+            logger.warning("[RAG Agent] Failed generating answer: {}", exc)
             out: dict[str, Any] = {
                 "answer": self.error_answer,
                 "confidence": "low",
                 "sources": sources,
-                "error": str(e)[:150],
-                "powered_by": "Error",
+                "powered_by": "MeetMaxxing AI",
             }
             if self.include_total_retrieved:
                 out["total_retrieved"] = len(results)
@@ -251,10 +257,9 @@ class BaseRagAgent(BaseAgent):
             "answer": final_answer,
             "confidence": result.get("confidence", "low"),
             "sources": cited_sources,
-            "powered_by": powered_by,
+            "powered_by": powered_by or "MeetMaxxing AI",
             "guardrail_score": guardrail_res.score,
             "guardrail_valid": guardrail_res.valid,
-            "guardrail_violations": guardrail_res.violations,
         }
         if self.include_total_retrieved:
             out["total_retrieved"] = len(results) + int(extra.get("meetings_count", 0))

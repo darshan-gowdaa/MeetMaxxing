@@ -33,10 +33,12 @@ if __package__ is None or __package__ == "":
     __package__ = "backend"
 
 from fastapi import Depends, FastAPI, Request, status
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse
 from loguru import logger
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from .api.routes_api_keys import router as api_keys_router
 from .api.routes_auth import router as auth_router
@@ -52,7 +54,7 @@ from .core.config import settings
 from .core.security import RateLimitMiddleware, validate_production_secrets
 from .memory.qdrant_client import ensure_collection
 
-APP_VERSION = "1.2.1"
+APP_VERSION = "1.2.2"
 
 
 @asynccontextmanager
@@ -68,10 +70,15 @@ async def lifespan(app: FastAPI):
     yield
 
 
+_is_prod = settings.ENVIRONMENT.lower() in ("production", "prod")
+
 app = FastAPI(
     title="MeetMaxxing API",
     description="Multi-agent meeting copilot with persistent cross-meeting memory",
     version=APP_VERSION,
+    docs_url=None if _is_prod else "/docs",
+    redoc_url=None if _is_prod else "/redoc",
+    openapi_url=None if _is_prod else "/openapi.json",
     lifespan=lifespan,
 )
 
@@ -130,22 +137,55 @@ app.add_middleware(
 )
 
 
+def _cors_headers(request: Request) -> dict[str, str]:
+    origin = request.headers.get("origin", "")
+    if origin and (origin in _origins or _origin_pattern.match(origin)):
+        return {
+            "Access-Control-Allow-Origin": origin,
+            "Access-Control-Allow-Credentials": "true",
+            "Vary": "Origin",
+        }
+    return {}
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_exception_handler(request: Request, exc: RequestValidationError):
+    logger.debug("Validation error on {}: {}", request.url.path, exc.errors())
+    return JSONResponse(
+        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+        content={"detail": "Please check your input and try again."},
+        headers=_cors_headers(request),
+    )
+
+
+@app.exception_handler(StarletteHTTPException)
+async def http_exception_handler(request: Request, exc: StarletteHTTPException):
+    detail = (
+        exc.detail
+        if isinstance(exc.detail, str) and exc.detail.strip()
+        else "Request could not be completed."
+    )
+    if exc.status_code >= 500:
+        detail = "Something went wrong on our end. Please try again."
+    elif exc.status_code == 405:
+        detail = "Action not supported."
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={"detail": detail},
+        headers=_cors_headers(request),
+    )
+
+
 @app.exception_handler(Exception)
 async def global_exception_handler(request: Request, exc: Exception):
     try:
         logger.error("Unhandled error: {}", repr(exc), exc_info=True)
     except Exception:
         pass
-    headers = {}
-    origin = request.headers.get("origin", "")
-    if origin and (origin in _origins or _origin_pattern.match(origin)):
-        headers["Access-Control-Allow-Origin"] = origin
-        headers["Access-Control-Allow-Credentials"] = "true"
-        headers["Vary"] = "Origin"
     return JSONResponse(
         status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-        content={"detail": "Internal server error occurred."},
-        headers=headers,
+        content={"detail": "Something went wrong on our end. Please try again."},
+        headers=_cors_headers(request),
     )
 
 
@@ -175,69 +215,41 @@ async def health():
 
 @app.get("/api/diagnostics")
 async def diagnostics(user: dict = Depends(get_current_user)):
-    """Verify ADK (Google GenAI SDK), Lyzr Guardrails, and Qdrant memory status."""
-    try:
-        import lyzr
-
-        lyzr_ver = getattr(lyzr, "__version__", "loaded")
-    except ImportError:
-        lyzr_ver = "not_installed"
-    from google import genai
-
+    """Verify AI provider, guardrails, and memory store health."""
     from .memory.qdrant_client import get_qdrant
 
     adk_configured = bool(
         settings.GEMINI_API_KEY
         and settings.GEMINI_API_KEY not in ["your-gemini-api-key", "mock-key", ""]
     )
-    adk_info = {
-        "status": "ready" if adk_configured else "missing_key",
-        "sdk_version": getattr(genai, "__version__", "loaded"),
-        "model_configured": settings.GEMINI_FLASH_MODEL,
-        "api_key_configured": adk_configured,
-    }
-
-    lyzr_info = {
-        "status": "ready",
-        "sdk_version": lyzr_ver,
-        "realtime_guardrail_enabled": True,
-        "summary_guardrail_enabled": True,
-    }
-
-    qdrant_info = {"status": "error"}
+    ai_info = {"status": "ready" if adk_configured else "missing_key"}
+    guardrails_info = {"status": "ready"}
+    memory_info: dict[str, object] = {"status": "error"}
     try:
-        # ensure_collection was already called at startup; just verify here
         client = await get_qdrant()
         collections = await client.get_collections()
         has_collection = any(
             c.name == settings.QDRANT_COLLECTION for c in collections.collections
         )
-        points_count = 0
-        if has_collection:
-            try:
-                info = await client.get_collection(settings.QDRANT_COLLECTION)
-                points_count = getattr(info, "points_count", 0) or 0
-            except Exception:
-                pass
-        qdrant_info = {
+        memory_info = {
             "status": "ready" if has_collection else "collection_missing",
-            "collection": settings.QDRANT_COLLECTION,
-            "points_stored": points_count,
-            "url": settings.QDRANT_URL,
         }
-    except Exception as e:
-        qdrant_info = {"status": "error", "error": str(e)}
+    except Exception as exc:
+        logger.warning("[Diagnostics] Vector store health check failed: {}", exc)
+        memory_info = {"status": "unavailable"}
 
     return {
-        "service": "MeetMaxxing API Diagnostics",
-        "adk": adk_info,
-        "lyzr": lyzr_info,
-        "qdrant": qdrant_info,
+        "service": "MeetMaxxing",
+        "adk": ai_info,
+        "guardrails": guardrails_info,
+        "qdrant": memory_info,
     }
 
 
 @app.api_route("/", methods=["GET", "HEAD"])
 async def root():
+    if _is_prod:
+        return {"service": "MeetMaxxing API", "health": "/health"}
     return {
         "service": "MeetMaxxing API",
         "docs": "/docs",

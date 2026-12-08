@@ -185,6 +185,14 @@ class TranscriptWebSocketSession:
             )
             await self.ws.close(code=WS_CLOSE_UNAUTHORIZED, reason="Unauthorized")
             return False
+        except Exception as exc:
+            logger.error(
+                "[MeetMaxxing WS] [INIT] Failed meeting setup for {}: {}",
+                self.meeting_id,
+                exc,
+            )
+            await self.ws.close(code=1011, reason="Meeting setup failed")
+            return False
 
         protocols = (self.ws.headers.get("sec-websocket-protocol") or "").split(",")
         if any(p.strip() == WS_PROTOCOL_NAME for p in protocols):
@@ -207,15 +215,15 @@ class TranscriptWebSocketSession:
                 try:
                     data = await self.ws.receive_text()
                 except KeyError:
-                    await self.ws.send_json({"error": "text frame required"})
+                    await self.ws.send_json({"error": "Invalid message format"})
                     continue
                 try:
                     raw = json.loads(data)
                 except (json.JSONDecodeError, TypeError):
-                    await self.ws.send_json({"error": "invalid JSON format"})
+                    await self.ws.send_json({"error": "Invalid message format"})
                     continue
                 if not isinstance(raw, dict):
-                    await self.ws.send_json({"error": "JSON object required"})
+                    await self.ws.send_json({"error": "Invalid message format"})
                     continue
                 if raw.get("type") == "ping":
                     await self.ws.send_json({"type": "pong"})
@@ -351,7 +359,7 @@ async def ingest_audio_chunk(
     try:
         audio_bytes = base64.b64decode(req.audio_base64)
     except Exception:
-        raise HTTPException(status_code=400, detail="Invalid base64 audio data")
+        raise HTTPException(status_code=400, detail="Could not read audio clip.")
 
     transcript_text, err_msg = await AudioTranscriptionService.transcribe(
         audio_bytes, req.mime_type
@@ -360,7 +368,7 @@ async def ingest_audio_chunk(
         return (
             {
                 "status": "skipped",
-                "reason": err_msg or "Transcription failed",
+                "reason": "Audio transcription is temporarily unavailable.",
                 "copilot_update": None,
             }
             if err_msg

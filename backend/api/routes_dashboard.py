@@ -235,7 +235,8 @@ async def update_action_item(
     valid_statuses = {"open", "in_progress", "done"}
     if "status" in safe_updates and safe_updates["status"] not in valid_statuses:
         raise HTTPException(
-            status_code=400, detail=f"Invalid status. Must be one of: {valid_statuses}"
+            status_code=400,
+            detail="Please choose a valid status: open, in progress, or done.",
         )
     if not safe_updates:
         raise HTTPException(status_code=400, detail="No valid fields to update")

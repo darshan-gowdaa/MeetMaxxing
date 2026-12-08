@@ -1,3 +1,4 @@
+import asyncio
 import json
 import time
 
@@ -10,6 +11,33 @@ _redis_instance: aioredis.Redis | None = None
 _memory_store: dict[str, list[str]] = {}
 _is_fallback: bool = False
 _fallback_since: float = 0.0
+_redis_init_lock: asyncio.Lock | None = None
+_redis_init_lock_loop: asyncio.AbstractEventLoop | None = None
+_chunk_locks: dict[str, asyncio.Lock] = {}
+_chunk_locks_loop: asyncio.AbstractEventLoop | None = None
+
+
+def _get_redis_lock() -> asyncio.Lock:
+    global _redis_init_lock, _redis_init_lock_loop
+    loop = asyncio.get_running_loop()
+    if _redis_init_lock is None or _redis_init_lock_loop is not loop:
+        _redis_init_lock = asyncio.Lock()
+        _redis_init_lock_loop = loop
+    return _redis_init_lock
+
+
+def _get_chunk_lock(key: str) -> asyncio.Lock:
+    global _chunk_locks_loop
+    loop = asyncio.get_running_loop()
+    if _chunk_locks_loop is not loop:
+        _chunk_locks.clear()
+        _chunk_locks_loop = loop
+    lock = _chunk_locks.get(key)
+    if lock is None:
+        lock = asyncio.Lock()
+        _chunk_locks[key] = lock
+    return lock
+
 
 TRANSCRIPT_TTL = 60 * 60 * 8  # 8 hours
 # Retry a real Redis connection this long after a failed ping, instead of
@@ -85,17 +113,22 @@ async def _get_redis() -> aioredis.Redis | MemoryRedis:
         return MemoryRedis()
     if _redis_instance is not None and not _is_fallback:
         return _redis_instance
-    try:
-        r = aioredis.Redis(connection_pool=_get_pool())
-        await r.ping()
-        _is_fallback = False
-        _redis_instance = r
-        return r
-    except Exception:
-        _is_fallback = True
-        _fallback_since = time.time()
-        _redis_instance = None
-        return MemoryRedis()
+    async with _get_redis_lock():
+        if _is_fallback and (time.time() - _fallback_since) < _FALLBACK_RETRY_SECONDS:
+            return MemoryRedis()
+        if _redis_instance is not None and not _is_fallback:
+            return _redis_instance
+        try:
+            r = aioredis.Redis(connection_pool=_get_pool())
+            await r.ping()
+            _is_fallback = False
+            _redis_instance = r
+            return r
+        except Exception:
+            _is_fallback = True
+            _fallback_since = time.time()
+            _redis_instance = None
+            return MemoryRedis()
 
 
 def _key_prefix(org_id: str | None) -> str:
@@ -134,76 +167,93 @@ async def clear_meeting_alias(
         await r.delete(f"transcript:{prefix}{id2}")
 
 
+async def compare_and_clear_meeting_alias(
+    meet_code: str, expected_meeting_id: str, org_id: str | None = None
+) -> None:
+    """Clear room alias only if it still points to expected_meeting_id (never clobber rejoined calls)."""
+    if not meet_code:
+        return
+    r = await _get_redis()
+    prefix = _key_prefix(org_id)
+    code_alias_key = f"meeting_alias:{prefix}{meet_code}"
+    current_target = await r.get(code_alias_key)
+    if current_target and expected_meeting_id and current_target != expected_meeting_id:
+        if expected_meeting_id:
+            await r.delete(f"meeting_alias:{prefix}{expected_meeting_id}")
+        return
+    await r.delete(code_alias_key)
+    if expected_meeting_id:
+        await r.delete(f"meeting_alias:{prefix}{expected_meeting_id}")
+
+
+async def _write_chunk_to_key(
+    r: aioredis.Redis | MemoryRedis,
+    key: str,
+    chunk_json: str,
+    replace_last: bool,
+) -> None:
+    if isinstance(r, MemoryRedis):
+        buf = _memory_store.get(key)
+        if replace_last and isinstance(buf, list) and buf:
+            buf[-1] = chunk_json
+            return
+        if key not in _memory_store or not isinstance(_memory_store[key], list):
+            _memory_store[key] = []
+        _memory_store[key].append(chunk_json)
+        return
+    if replace_last:
+        await r.lset(key, -1, chunk_json)
+    else:
+        await r.rpush(key, chunk_json)
+    await r.expire(key, TRANSCRIPT_TTL)
+
+
 async def append_transcript_chunk(
     meeting_id: str, chunk: dict, org_id: str | None = None
 ) -> None:
-    """Append a serialized transcript chunk to the live meeting Redis list with deduplication."""
-    r = await _get_redis()
+    """Append a serialized transcript chunk to the live meeting Redis list atomically."""
     prefix = _key_prefix(org_id)
     key = f"transcript:{prefix}{meeting_id}"
     chunk_json = json.dumps(chunk)
 
-    last_raw = await r.lrange(key, -1, -1)
-    if last_raw:
-        try:
-            last_item = json.loads(last_raw[0])
-            same_utt = bool(
-                chunk.get("utterance_id")
-                and last_item.get("utterance_id") == chunk.get("utterance_id")
+    async with _get_chunk_lock(key):
+        r = await _get_redis()
+        last_raw = await r.lrange(key, -1, -1)
+        replace_last = False
+        if last_raw:
+            try:
+                last_item = json.loads(last_raw[0])
+                same_utt = bool(
+                    chunk.get("utterance_id")
+                    and last_item.get("utterance_id") == chunk.get("utterance_id")
+                )
+                if same_utt or last_item.get("speaker") == chunk.get("speaker"):
+                    last_text = last_item.get("text", "").strip()
+                    new_text = chunk.get("text", "").strip()
+                    if not same_utt and (
+                        last_text == new_text or last_text.startswith(new_text)
+                    ):
+                        return
+                    if same_utt and last_text == new_text:
+                        return
+                    if (
+                        same_utt
+                        or new_text.startswith(last_text)
+                        or (
+                            len(new_text) > len(last_text)
+                            and new_text[:15] == last_text[:15]
+                        )
+                    ):
+                        replace_last = True
+            except Exception:
+                replace_last = False
+
+        await _write_chunk_to_key(r, key, chunk_json, replace_last)
+        alias = await r.get(f"meeting_alias:{prefix}{meeting_id}")
+        if alias:
+            await _write_chunk_to_key(
+                r, f"transcript:{prefix}{alias}", chunk_json, replace_last
             )
-            if same_utt or last_item.get("speaker") == chunk.get("speaker"):
-                last_text = last_item.get("text", "").strip()
-                new_text = chunk.get("text", "").strip()
-                if not same_utt and (
-                    last_text == new_text or last_text.startswith(new_text)
-                ):
-                    return
-                if same_utt and last_text == new_text:
-                    return
-                if (
-                    same_utt
-                    or new_text.startswith(last_text)
-                    or (
-                        len(new_text) > len(last_text)
-                        and new_text[:15] == last_text[:15]
-                    )
-                ):
-                    # Strictly replace only the immediate last element
-                    if isinstance(r, MemoryRedis):
-                        if _memory_store.get(key):
-                            _memory_store[key][-1] = chunk_json
-                    else:
-                        pipe = r.pipeline(transaction=True)
-                        pipe.rpop(key)
-                        pipe.rpush(key, chunk_json)
-                        pipe.expire(key, TRANSCRIPT_TTL)
-                        await pipe.execute()
-                    await r.expire(key, TRANSCRIPT_TTL)
-
-                    alias = await r.get(f"meeting_alias:{prefix}{meeting_id}")
-                    if alias:
-                        alias_key = f"transcript:{prefix}{alias}"
-                        if isinstance(r, MemoryRedis):
-                            if _memory_store.get(alias_key):
-                                _memory_store[alias_key][-1] = chunk_json
-                        else:
-                            pipe = r.pipeline(transaction=True)
-                            pipe.rpop(alias_key)
-                            pipe.rpush(alias_key, chunk_json)
-                            pipe.expire(alias_key, TRANSCRIPT_TTL)
-                            await pipe.execute()
-                    return
-        except Exception:
-            pass
-
-    await r.rpush(key, chunk_json)
-    await r.expire(key, TRANSCRIPT_TTL)
-
-    # Mirror to alias key if one exists
-    alias = await r.get(f"meeting_alias:{prefix}{meeting_id}")
-    if alias:
-        await r.rpush(f"transcript:{prefix}{alias}", chunk_json)
-        await r.expire(f"transcript:{prefix}{alias}", TRANSCRIPT_TTL)
 
 
 async def get_transcript_window(
@@ -248,10 +298,14 @@ async def consume_pending_oauth_grant(grant_id: str) -> dict | None:
         return None
     r = await _get_redis()
     key = f"oauth_grant:{grant_id}"
-    raw = await r.get(key)
+    if hasattr(r, "getdel"):
+        raw = await r.getdel(key)
+    else:
+        raw = await r.get(key)
+        if raw:
+            await r.delete(key)
     if not raw:
         return None
-    await r.delete(key)
     try:
         return json.loads(raw)
     except Exception:

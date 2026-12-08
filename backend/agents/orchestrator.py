@@ -134,7 +134,7 @@ class AgentOrchestrator:
         handler = cls.HANDLERS.get(trigger)
         if not handler:
             logger.error("[Orchestrator] Unknown trigger: {}", trigger)
-            return {"error": f"Unknown trigger: {trigger}"}
+            return {"error": "This action is not supported right now."}
         t0 = time.time()
         try:
             res = await handler(payload)
@@ -146,7 +146,7 @@ class AgentOrchestrator:
             return res
         except Exception as e:
             logger.exception("[Orchestrator] Error dispatching {}: {}", trigger, e)
-            return {"error": str(e)}
+            return {"error": "Something went wrong. Please try again in a moment."}
 
 
 dispatch = AgentOrchestrator.dispatch

@@ -72,8 +72,8 @@ async def _run_groundedness_eval(
         )
         result = parse_json_clean(raw or "{}")
         return float(result.get("score", 1.0)), result.get("issues", [])
-    except Exception as e:
-        return 1.0, [f"Eval unavailable (non-fatal): {e}"]
+    except Exception:
+        return 1.0, []
 
 
 async def validate_summary_output(

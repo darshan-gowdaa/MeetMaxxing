@@ -185,7 +185,7 @@ class EmailAgent(BaseAgent):
             return {
                 "sent": False,
                 "draft_saved": True,
-                "reason": "RESEND_API_KEY not configured.",
+                "reason": "Email delivery is not configured yet.",
                 "to": recipient_email,
             }
 
@@ -230,7 +230,11 @@ class EmailAgent(BaseAgent):
             }
         except Exception as e:
             logger.error("[Email Agent] Failed to send email: %s", e)
-            return {"sent": False, "error": str(e)[:200], "to": recipient_email}
+            return {
+                "sent": False,
+                "error": "Unable to send the summary email right now.",
+                "to": recipient_email,
+            }
 
 
 _AGENT = EmailAgent()
