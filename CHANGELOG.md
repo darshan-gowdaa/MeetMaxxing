@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.1.2](https://github.com/darshan-gowdaa/MeetMaxxing/compare/v1.1.1...v1.1.2) (2026-12-08)
+
+### Bug Fixes
+
+* **Backend:** Clear prior action items and Qdrant points on `/reprocess`, preserve `no_transcript` / `failed` states, recover remote Qdrant after transient failures, and checkpoint active `MemoryRedis` transcripts ([5fc254b](https://github.com/darshan-gowdaa/MeetMaxxing/commit/5fc254b))
+* **Extension:** Wire user-triggered tab audio fallback, narrow-viewport CC menu hints, open-tab reinjection on updates, visibility-aware polling, and 15MB context upload limits with zero lint warnings ([b402273](https://github.com/darshan-gowdaa/MeetMaxxing/commit/b402273))
+* **CI:** Run full backend unit test suite and add extension lint, build, and script syntax checks ([cacd001](https://github.com/darshan-gowdaa/MeetMaxxing/commit/cacd001))
+
 ## [1.1.1](https://github.com/darshan-gowdaa/MeetMaxxing/compare/v1.1.0...v1.1.1) (2026-12-08)
 
 ### Bug Fixes
