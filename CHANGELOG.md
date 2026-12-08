@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.2.0](https://github.com/darshan-gowdaa/MeetMaxxing/compare/v1.1.2...v1.2.0) (2026-12-08)
+
+### New Features
+
+* **Extension Updater:** Check GitHub Releases automatically every 12h (plus on-demand check button) using ETag/`304` caching, show formatted release notes in an M3E changelog dialog, and support Download, 24h Snooze, or Ignore per version ([ebe0938](https://github.com/darshan-gowdaa/MeetMaxxing/commit/ebe0938))
+* **Extension M3E & QoL:** Adopt official `@m3e/react` + `@m3e/web` components (`M3eDialog`, `M3eCard`, `M3eButton`, `M3eBadge`, `M3eLoadingIndicator`, `M3eDivider`), add toolbar `NEW`/`LIVE` badges, `Alt+M` panel toggle shortcut, and one-click `.md` transcript export ([ebe0938](https://github.com/darshan-gowdaa/MeetMaxxing/commit/ebe0938))
+
+### Bug Fixes
+
+* **Meetings & Auth:** Preserve completed room history on rejoin, isolate active sessions per account/org across concurrent users, sync provisional logins, keep multi-tab calls alive on tab close, and key dashboard cache by user ID ([7884acf](https://github.com/darshan-gowdaa/MeetMaxxing/commit/7884acf))
+
 ## [1.1.2](https://github.com/darshan-gowdaa/MeetMaxxing/compare/v1.1.1...v1.1.2) (2026-12-08)
 
 ### Bug Fixes
