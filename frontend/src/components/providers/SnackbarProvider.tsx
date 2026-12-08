@@ -163,7 +163,7 @@ function SnackbarHost({
         {snackbar.variant === "error" && (
           <RiErrorWarningFill className="w-5 h-5 shrink-0 text-risk" aria-hidden="true" />
         )}
-        <p className="flex-1 text-[13px] font-medium leading-relaxed min-w-0 text-text">
+        <p className="flex-1 text-[13px] font-medium leading-relaxed min-w-0 break-words text-text">
           {cleanMessage}
         </p>
         {snackbar.action && (

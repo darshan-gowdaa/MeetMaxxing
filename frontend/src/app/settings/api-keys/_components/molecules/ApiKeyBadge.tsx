@@ -75,6 +75,7 @@ export function ApiKeyBadge({
       case "invalid":
         return "bg-risk/15 text-risk border-risk/30";
       case "rate_limited":
+      case "unavailable":
         return "bg-warning/20 text-warning border-warning/40";
       default:
         return "bg-surface2 text-text-muted border-border";
@@ -88,6 +89,7 @@ export function ApiKeyBadge({
       case "invalid":
         return "bg-risk";
       case "rate_limited":
+      case "unavailable":
         return "bg-warning";
       default:
         return "bg-text-muted";
@@ -218,6 +220,12 @@ export function ApiKeyBadge({
             {key.label && (
               <div className="text-[11px] text-text-muted">
                 Label: <span className="font-medium text-text">{key.label}</span>
+              </div>
+            )}
+
+            {key.last_error_message_safe && (
+              <div className="text-[11px] text-risk bg-risk/10 border border-risk/25 rounded-lg p-2 leading-relaxed break-words">
+                {key.last_error_message_safe}
               </div>
             )}
           </div>,

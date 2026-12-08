@@ -11,6 +11,7 @@ import {
   RiCloseLine,
   RiCheckLine,
   RiPulseLine,
+  RiErrorWarningLine,
 } from "@remixicon/react";
 import { Provider, PreflightTestResponse, PROVIDER_CONSOLE_URLS } from "../../types";
 import { Md3LoadingIndicator } from "@/components/atoms/Md3Loading";
@@ -35,6 +36,7 @@ export function AddKeyDialog({
   const [keyValue, setKeyValue] = useState("");
   const [labelValue, setLabelValue] = useState("");
   const [testing, setTesting] = useState(false);
+  const [verifiedInBrowser, setVerifiedInBrowser] = useState(false);
   const [testResult, setTestResult] = useState<PreflightTestResponse | null>(null);
 
   const { showMessage } = useSnackbar();
@@ -65,10 +67,83 @@ export function AddKeyDialog({
   const panelRef = useDialogA11y<HTMLDivElement>({ onClose: onCancel, enabled: mounted });
   const titleId = "add-key-dialog-title";
 
+  const verifyGoogleKeyInBrowser = async (
+    apiKey: string
+  ): Promise<PreflightTestResponse> => {
+    const t0 = performance.now();
+    try {
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`,
+        { method: "GET" }
+      );
+      const latency_ms = Math.round(performance.now() - t0);
+      const payload = await res.json().catch(() => ({}));
+      if (res.ok) {
+        const models = Array.isArray(payload.models)
+          ? payload.models
+              .filter(
+                (m: { name?: string; supportedGenerationMethods?: string[] }) =>
+                  Array.isArray(m.supportedGenerationMethods) &&
+                  m.supportedGenerationMethods.includes("generateContent") &&
+                  !/embedding|imagen|tts|whisper|audio/i.test(m.name || "")
+              )
+              .map((m: { name?: string }) => (m.name || "").replace(/^models\//, ""))
+              .filter(Boolean)
+          : [];
+        return {
+          valid: true,
+          latency_ms,
+          error_code: "browser_verified",
+          error_message:
+            "Verified directly from your browser. Note: the hosted API server is in a region Google restricts for Gemini API calls; inference may need Groq/OpenRouter or a US backend region.",
+          models,
+        };
+      }
+      const apiErrMsg = String(payload?.error?.message || "").trim();
+      const lower = apiErrMsg.toLowerCase();
+      if (lower.includes("location is not supported")) {
+        return {
+          valid: false,
+          latency_ms,
+          error_code: "location_unsupported",
+          error_message:
+            "Google Gemini is blocked in both the API server region and your current network location. Turn off VPN/Private Relay or try Groq or OpenRouter.",
+        };
+      }
+      if (
+        lower.includes("api_key_invalid") ||
+        lower.includes("key not valid") ||
+        res.status === 401 ||
+        res.status === 403
+      ) {
+        return {
+          valid: false,
+          latency_ms,
+          error_code: "invalid_key",
+          error_message: "Invalid Google Gemini API key.",
+        };
+      }
+      return {
+        valid: false,
+        latency_ms,
+        error_code: "provider_error",
+        error_message: apiErrMsg || `Google returned HTTP ${res.status}`,
+      };
+    } catch {
+      return {
+        valid: false,
+        error_code: "network_error",
+        error_message: "Unable to reach Google Gemini from your browser.",
+      };
+    }
+  };
+
   // Preflight connection test
   const handleTestConnection = async () => {
-    if (!keyValue.trim() || !token) return;
+    const trimmedKey = keyValue.trim();
+    if (!trimmedKey || !token) return;
     setTesting(true);
+    setVerifiedInBrowser(false);
     setTestResult(null);
 
     try {
@@ -80,25 +155,43 @@ export function AddKeyDialog({
         },
         body: JSON.stringify({
           provider_id: provider.id,
-          key: keyValue.trim(),
+          key: trimmedKey,
         }),
       });
 
       const data = await res.json().catch(() => ({}));
 
       if (res.ok) {
-        const isSuccess = data.valid !== undefined ? Boolean(data.valid) : data.status === "valid";
-        const errMsg = data.error_message || data.error || "Invalid API key or unable to reach provider.";
+        const isSuccess =
+          data.valid !== undefined ? Boolean(data.valid) : data.status === "valid";
+        if (!isSuccess && provider.id === "google" && data.error_code === "location_unsupported") {
+          const browserResult = await verifyGoogleKeyInBrowser(trimmedKey);
+          setVerifiedInBrowser(browserResult.valid);
+          setTestResult(browserResult);
+          if (browserResult.valid) {
+            showMessage("Google Gemini key verified via browser.", { variant: "success" });
+          } else {
+            showMessage(
+              browserResult.error_message || "Unable to verify Google Gemini key.",
+              { variant: "error", duration: 6000 }
+            );
+          }
+          return;
+        }
+
+        const errMsg =
+          data.error_message || data.error || "Invalid API key or unable to reach provider.";
         setTestResult({
           valid: isSuccess,
           latency_ms: data.latency_ms,
+          error_code: data.error_code,
           error_type: data.error_type,
           error_message: errMsg,
           models: data.models,
           available_models: data.available_models,
         });
         if (!isSuccess) {
-          showMessage(errMsg, { variant: "error" });
+          showMessage(errMsg, { variant: "error", duration: 6000 });
         }
       } else {
         const errMsg =
@@ -111,7 +204,7 @@ export function AddKeyDialog({
           error_type: data.error_type || "ValidationError",
           error_message: errMsg,
         });
-        showMessage(errMsg, { variant: "error" });
+        showMessage(errMsg, { variant: "error", duration: 6000 });
       }
     } catch (err: unknown) {
       const errMsg = err instanceof Error ? err.message : "Network error verifying connection";
@@ -209,6 +302,7 @@ export function AddKeyDialog({
                   provider_id: provider.id,
                   key: keyValue.trim(),
                   label: labelValue.trim(),
+                  browser_verified: verifiedInBrowser,
                 }),
               });
               if (res.ok) {
@@ -262,6 +356,7 @@ export function AddKeyDialog({
                 value={keyValue}
                 onChange={(e) => {
                   setKeyValue(e.target.value);
+                  setVerifiedInBrowser(false);
                   setTestResult(null);
                 }}
                 placeholder="Paste your API key"
@@ -325,12 +420,23 @@ export function AddKeyDialog({
             </div>
 
             {/* Preflight Test Results */}
+            {testResult && !testResult.valid && (
+              <div className="flex items-start gap-2 p-3 rounded-xl bg-risk/15 border border-risk/30 text-risk text-xs font-medium leading-relaxed">
+                <RiErrorWarningLine className="w-4 h-4 shrink-0 mt-0.5 text-risk" />
+                <span>{testResult.error_message || "Verification failed."}</span>
+              </div>
+            )}
+
             {testResult && testResult.valid && (
               <div className="flex flex-col gap-2 p-3 rounded-xl bg-success/15 border border-success/30 text-success text-xs font-medium">
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-1.5">
                     <RiCheckLine className="w-4 h-4 shrink-0 text-success" />
-                    <span>Connection valid</span>
+                    <span>
+                      {testResult.error_code === "browser_verified"
+                        ? "Key valid (verified in browser)"
+                        : "Connection valid"}
+                    </span>
                   </div>
                   {testResult.latency_ms !== undefined && (
                     <span className="font-mono bg-success/20 text-success px-2 py-0.5 rounded-full text-[11px] font-bold">
@@ -338,6 +444,12 @@ export function AddKeyDialog({
                     </span>
                   )}
                 </div>
+
+                {testResult.error_code === "browser_verified" && testResult.error_message && (
+                  <p className="text-[11px] leading-relaxed text-warning font-medium bg-warning/15 border border-warning/30 rounded-lg px-2.5 py-2">
+                    {testResult.error_message}
+                  </p>
+                )}
 
                 {discoveredModels && discoveredModels.length > 0 && (
                   <div className="mt-1 pt-2 border-t border-success/20">

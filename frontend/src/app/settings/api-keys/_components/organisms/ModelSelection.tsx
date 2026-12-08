@@ -33,6 +33,13 @@ const PROVIDER_NAMES: Record<string, string> = {
   perplexity: "Perplexity",
 };
 
+const GOOGLE_FALLBACK_MODELS: LiveModel[] = [
+  { id: "gemini-2.5-flash", name: "Gemini 2.5 Flash", context_window: 1_048_576 },
+  { id: "gemini-2.5-pro", name: "Gemini 2.5 Pro", context_window: 1_048_576 },
+  { id: "gemini-2.0-flash", name: "Gemini 2.0 Flash", context_window: 1_048_576 },
+  { id: "gemini-1.5-flash", name: "Gemini 1.5 Flash", context_window: 1_048_576 },
+];
+
 const ALL_SUPPORTED_PROVIDERS = [
   "google",
   "openai",
@@ -175,6 +182,20 @@ export function ModelSelection({
           err instanceof Error
             ? err.message
             : "Could not reach provider models endpoint";
+        if (
+          providerId === "google" &&
+          msg.toLowerCase().includes("location is not supported")
+        ) {
+          setDynamicModels((prev) => ({
+            ...prev,
+            google: GOOGLE_FALLBACK_MODELS,
+          }));
+          showMessage(
+            "Using standard Gemini models (API server region cannot query Google models list directly).",
+            { variant: "default" }
+          );
+          return;
+        }
         showMessage(msg, {
           variant: "error",
           action: {

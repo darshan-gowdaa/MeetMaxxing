@@ -304,9 +304,9 @@ function ProfileDropdown({ user, signOut }: { user: { email?: string; user_metad
           title="Open Profile"
         >
           <span className="w-7 h-7 rounded-full overflow-hidden flex items-center justify-center bg-primary-container text-on-primary-container font-semibold text-xs shrink-0 shadow-xs" aria-hidden="true">
-            {avatarUrl ? (
-              <Image src={avatarUrl} alt="" width={28} height={28} />
-            ) : (
+                {avatarUrl ? (
+                  <Image src={avatarUrl} alt="" width={28} height={28} unoptimized />
+                ) : (
               initial
             )}
           </span>
@@ -359,7 +359,7 @@ function ProfileDropdown({ user, signOut }: { user: { email?: string; user_metad
           >
             <div className="px-4 py-4 flex items-center gap-4">
               <div className="w-12 h-12 rounded-full bg-primary-container text-on-primary-container flex flex-shrink-0 items-center justify-center overflow-hidden font-medium text-xl" aria-hidden="true">
-                {avatarUrl ? <Image src={avatarUrl} alt="" width={48} height={48} /> : initial}
+                {avatarUrl ? <Image src={avatarUrl} alt="" width={48} height={48} unoptimized /> : initial}
               </div>
               <div className="flex flex-col min-w-0">
                 <span className="text-base font-medium text-text truncate">{user.user_metadata?.name || "User"}</span>

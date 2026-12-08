@@ -24,19 +24,29 @@ export default function LoginPage() {
 
   useEffect(() => {
     setOrigin(window.location.origin);
-    const urlMode = new URLSearchParams(window.location.search).get('mode');
-    if (urlMode === 'signup' || urlMode === 'forgot') setMode(urlMode as Mode);
-  }, []);
+    const params = new URLSearchParams(window.location.search);
+    const urlMode = params.get("mode");
+    if (urlMode === "signup" || urlMode === "forgot") setMode(urlMode as Mode);
+    const urlError = params.get("error") || params.get("error_description");
+    if (urlError) {
+      showMessage(urlError === "auth_failed" ? "Authentication failed. Please try again." : urlError, {
+        variant: "error",
+      });
+    }
+  }, [showMessage]);
 
-  let next = typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('next') || '/' : '/';
+  let next = typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("next") || "/" : "/";
   if (!next.startsWith("/") || next.startsWith("//")) next = "/";
+
+  const getCurrentOrigin = () => (typeof window !== "undefined" ? window.location.origin : origin);
 
   const handleGoogle = async () => {
     setLoading(true);
     try {
+      const currentOrigin = getCurrentOrigin();
       const { error } = await supabase.auth.signInWithOAuth({
         provider: "google",
-        options: { redirectTo: `${origin}/auth/callback?next=${encodeURIComponent(next)}` },
+        options: { redirectTo: `${currentOrigin}/auth/callback?next=${encodeURIComponent(next)}` },
       });
       if (error) { showMessage(error.message, { variant: "error" }); setLoading(false); }
     } catch (err: unknown) {
@@ -49,6 +59,7 @@ export default function LoginPage() {
     e.preventDefault();
     setLoading(true);
     try {
+      const currentOrigin = getCurrentOrigin();
       if (mode === "signin") {
         const { error } = await supabase.auth.signInWithPassword({ email, password });
         if (error) showMessage(error.message, { variant: "error" }); else router.push(next);
@@ -64,14 +75,14 @@ export default function LoginPage() {
         const { data, error } = await supabase.auth.signUp({ 
           email, password, options: { 
             data: { name: name.trim() },
-            emailRedirectTo: `${origin}/auth/callback?next=${encodeURIComponent(next)}` 
+            emailRedirectTo: `${currentOrigin}/auth/callback?next=${encodeURIComponent(next)}` 
           }
         });
         if (error) showMessage(error.message, { variant: "error" });
         else if (data?.session) router.push(next);
         else showMessage("Check your email for the confirmation link", { variant: "success" });
       } else if (mode === "forgot") {
-        const { error } = await supabase.auth.resetPasswordForEmail(email, { redirectTo: `${origin}/reset-password` });
+        const { error } = await supabase.auth.resetPasswordForEmail(email, { redirectTo: `${currentOrigin}/reset-password` });
         if (error) showMessage(error.message, { variant: "error" }); else showMessage("Password reset email sent", { variant: "success" });
       }
     } catch (err: unknown) {
@@ -108,7 +119,7 @@ export default function LoginPage() {
             </h2>
           </div>
 
-          <button onClick={handleGoogle} disabled={loading} className="w-full h-14 bg-surface-container-highest text-text font-bold rounded-full flex items-center justify-center gap-3 hover:bg-surface-highest transition-colors disabled:opacity-50 border border-border mb-8 spring">
+          <button type="button" onClick={handleGoogle} disabled={loading} className="w-full h-14 bg-surface-container-highest text-text font-bold rounded-full flex items-center justify-center gap-3 hover:bg-surface-highest transition-colors disabled:opacity-50 border border-border mb-8 spring cursor-pointer">
             <svg viewBox="0 0 24 24" width="24" height="24" xmlns="http://www.w3.org/2000/svg">
               <path d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" fill="#4285F4"/>
               <path d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" fill="#34A853"/>
@@ -163,11 +174,11 @@ export default function LoginPage() {
           <div className="mt-8 h-10 flex flex-col items-center justify-center gap-2 text-sm font-bold">
             {mode === "signin" ? (
               <>
-                <button onClick={(e) => { e.preventDefault(); setMode("forgot"); }} className="text-text-variant hover:text-primary transition-colors h-5 flex items-center">Forgot password?</button>
-                <button onClick={(e) => { e.preventDefault(); setMode("signup"); }} className="text-primary hover:text-primary-container transition-colors h-5 flex items-center">Don&apos;t have an account? Sign up</button>
+                <button type="button" onClick={() => setMode("forgot")} className="text-text-variant hover:text-primary transition-colors h-5 flex items-center cursor-pointer">Forgot password?</button>
+                <button type="button" onClick={() => setMode("signup")} className="text-primary hover:text-primary-container transition-colors h-5 flex items-center cursor-pointer">Don&apos;t have an account? Sign up</button>
               </>
             ) : (
-              <button onClick={(e) => { e.preventDefault(); setMode("signin"); }} className="text-primary hover:text-primary-container transition-colors h-5 flex items-center">Back to sign in</button>
+              <button type="button" onClick={() => setMode("signin")} className="text-primary hover:text-primary-container transition-colors h-5 flex items-center cursor-pointer">Back to sign in</button>
             )}
           </div>
 

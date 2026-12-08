@@ -12,7 +12,7 @@ export interface ApiKey {
   provider_id: string;
   label: string;
   last4: string;
-  status: "valid" | "invalid" | "unchecked" | "rate_limited";
+  status: "valid" | "invalid" | "unchecked" | "rate_limited" | "unavailable";
   last_checked_at: string;
   is_default_for_provider: boolean;
   last_error_message_safe?: string;
@@ -24,7 +24,7 @@ export interface ProviderCredential {
   provider_id: string;
   label: string;
   last4: string;
-  status: "valid" | "invalid" | "unchecked" | "rate_limited";
+  status: "valid" | "invalid" | "unchecked" | "rate_limited" | "unavailable";
   last_checked_at: string;
   is_default_for_provider: boolean;
   last_error_message_safe?: string;
@@ -34,6 +34,7 @@ export interface ProviderCredential {
 export interface PreflightTestResponse {
   valid: boolean;
   latency_ms?: number;
+  error_code?: string;
   error_type?: string;
   error_message?: string;
   models?: string[];

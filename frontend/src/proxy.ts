@@ -17,8 +17,7 @@ export default async function proxy(request: NextRequest) {
 
   const isLoginRoute =
     pathname === '/login' ||
-    pathname === '/signup' ||
-    pathname === '/reset-password';
+    pathname === '/signup';
 
   // Fast path: check if any Supabase auth cookies exist before incurring network overhead
   const cookies = request.cookies.getAll();
@@ -77,9 +76,13 @@ export default async function proxy(request: NextRequest) {
   }
 
   if (user && isLoginRoute) {
-    const url = request.nextUrl.clone();
-    url.pathname = '/';
-    return NextResponse.redirect(url);
+    const requestedNext = request.nextUrl.searchParams.get('next') || '/';
+    const safeNext =
+      requestedNext.startsWith('/') && !requestedNext.startsWith('//')
+        ? requestedNext
+        : '/';
+    const redirectUrl = new URL(safeNext, request.nextUrl.origin);
+    return NextResponse.redirect(redirectUrl);
   }
 
   return supabaseResponse;
