@@ -121,13 +121,26 @@ async def append_transcript_chunk(
     if last_raw:
         try:
             last_item = json.loads(last_raw[0])
-            if last_item.get("speaker") == chunk.get("speaker"):
+            same_utt = bool(
+                chunk.get("utterance_id")
+                and last_item.get("utterance_id") == chunk.get("utterance_id")
+            )
+            if same_utt or last_item.get("speaker") == chunk.get("speaker"):
                 last_text = last_item.get("text", "").strip()
                 new_text = chunk.get("text", "").strip()
-                if last_text == new_text or last_text.startswith(new_text):
+                if not same_utt and (
+                    last_text == new_text or last_text.startswith(new_text)
+                ):
                     return
-                if new_text.startswith(last_text) or (
-                    len(new_text) > len(last_text) and new_text[:15] == last_text[:15]
+                if same_utt and last_text == new_text:
+                    return
+                if (
+                    same_utt
+                    or new_text.startswith(last_text)
+                    or (
+                        len(new_text) > len(last_text)
+                        and new_text[:15] == last_text[:15]
+                    )
                 ):
                     # Strictly replace only the immediate last element
                     if isinstance(r, MemoryRedis):

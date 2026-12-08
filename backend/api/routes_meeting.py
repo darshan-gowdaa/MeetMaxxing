@@ -60,9 +60,12 @@ async def end_meeting(
     try:
         supabase = get_supabase_admin()
         if rec and rec.get("id"):
-            supabase.table("meetings").update({"status": "processing"}).eq(
-                "id", rec["id"]
-            ).eq("org_id", user["org_id"]).execute()
+            supabase.table("meetings").update(
+                {
+                    "status": "processing",
+                    "end_at": rec.get("end_at") or datetime.now(UTC).isoformat(),
+                }
+            ).eq("id", rec["id"]).eq("org_id", user["org_id"]).execute()
     except Exception:
         pass
 

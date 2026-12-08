@@ -28,7 +28,7 @@ def normalize_chunk(raw: dict) -> dict:
         str(raw_speaker).strip() if raw_speaker is not None else ""
     ) or "Unknown Speaker"
     raw_text = raw.get("text") or raw.get("utterance") or raw.get("raw_text") or ""
-    return {
+    normalized = {
         "id": str(uuid.uuid4()),
         "speaker": speaker,
         "text": str(raw_text).strip(),
@@ -37,6 +37,10 @@ def normalize_chunk(raw: dict) -> dict:
         "platform": raw.get("platform") or "google_meet",
         "ingested_at": datetime.now(UTC).isoformat(),
     }
+    utt_id = raw.get("utterance_id") or raw.get("utteranceId")
+    if utt_id:
+        normalized["utterance_id"] = str(utt_id)
+    return normalized
 
 
 async def ingest_chunk(
@@ -95,6 +99,82 @@ async def persist_transcript_to_db(
     await asyncio.to_thread(_update)
 
 
+def _parse_iso_utc(value: str | None) -> datetime | None:
+    if not value:
+        return None
+    try:
+        dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        return dt if dt.tzinfo else dt.replace(tzinfo=UTC)
+    except Exception:
+        return None
+
+
+def _close_stale_active_meetings_sync(
+    supabase, org_id: str, user_id: str, max_age_hours: int = 8
+) -> list[dict]:
+    """Close abandoned active meetings older than max_age_hours and return still-active rows."""
+    res = (
+        supabase.table("meetings")
+        .select("*")
+        .eq("org_id", org_id)
+        .eq("status", "active")
+        .order("start_at", desc=True)
+        .limit(20)
+        .execute()
+    )
+    rows = res.data or []
+    now = datetime.now(UTC)
+    still_active = []
+    for row in rows:
+        started = _parse_iso_utc(row.get("start_at") or row.get("created_at"))
+        age_hours = (now - started).total_seconds() / 3600 if started else 0
+        if started and age_hours > max_age_hours and row.get("id"):
+            next_status = "completed" if row.get("transcript_data") else "no_transcript"
+            if user_id and row.get("user_id") and row.get("user_id") != user_id:
+                still_active.append(row)
+                continue
+            try:
+                supabase.table("meetings").update(
+                    {
+                        "status": next_status,
+                        "end_at": row.get("end_at") or now.isoformat(),
+                    }
+                ).eq("id", row["id"]).eq("org_id", org_id).execute()
+            except Exception:
+                pass
+        else:
+            still_active.append(row)
+    return still_active
+
+
+async def get_active_meeting(
+    org_id: str, user_id: str, meet_code: str = ""
+) -> dict | None:
+    """Return the most recent active meeting for the user/org, optionally filtered by Meet code."""
+    import asyncio
+
+    supabase = get_supabase_admin()
+    clean_code = (
+        meet_code.strip().replace("https://meet.google.com/", "").strip("/")
+        if meet_code
+        else ""
+    )
+    try:
+        active_rows = await asyncio.to_thread(
+            lambda: _close_stale_active_meetings_sync(supabase, org_id, user_id)
+        )
+    except Exception:
+        return None
+
+    for row in active_rows:
+        if user_id and row.get("user_id") and row.get("user_id") != user_id:
+            continue
+        if clean_code and row.get("google_meet_link") != clean_code:
+            continue
+        return row
+    return None
+
+
 async def create_meeting_record(
     org_id: str,
     user_id: str,
@@ -102,7 +182,7 @@ async def create_meeting_record(
     attendees: list[str],
     google_meet_link: str = "",
 ) -> dict:
-    """Create a meeting record in Supabase and return it."""
+    """Create a meeting record in Supabase (reusing an existing active row for the same Meet code)."""
     import asyncio
     from ..core.redis_client import set_meeting_alias
 
@@ -111,8 +191,28 @@ async def create_meeting_record(
         google_meet_link.strip().replace("https://meet.google.com/", "").strip("/")
     )
 
-    meeting_id = str(uuid.uuid4())
     supabase = get_supabase_admin()
+    if clean_code:
+        try:
+            active_rows = await asyncio.to_thread(
+                lambda: _close_stale_active_meetings_sync(supabase, org_id, user_id)
+            )
+            for row in active_rows:
+                if (
+                    row.get("google_meet_link") == clean_code
+                    and (
+                        not user_id
+                        or not row.get("user_id")
+                        or row.get("user_id") == user_id
+                    )
+                    and row.get("id")
+                ):
+                    await set_meeting_alias(row["id"], clean_code, org_id=org_id)
+                    return row
+        except Exception:
+            pass
+
+    meeting_id = str(uuid.uuid4())
 
     insert_data = {
         "id": meeting_id,

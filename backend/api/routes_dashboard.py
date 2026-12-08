@@ -38,12 +38,37 @@ async def list_meetings(
             .execute()
         )
     )
-    total_meetings = (
-        result.count if result.count is not None else len(result.data or [])
-    )
+    rows = result.data or []
+    if any(r.get("status") == "active" for r in rows):
+        from ..services.transcript import _close_stale_active_meetings_sync
+
+        try:
+            await asyncio.to_thread(
+                lambda: _close_stale_active_meetings_sync(
+                    supabase, user["org_id"], user.get("user_id", "")
+                )
+            )
+            result = await asyncio.to_thread(
+                lambda: (
+                    supabase.table("meetings")
+                    .select(
+                        "id, title, start_at, end_at, summary, status, attendees, guardrail_score",
+                        count="exact",
+                    )
+                    .eq("org_id", user["org_id"])
+                    .order("start_at", desc=True)
+                    .range(offset, offset + limit - 1)
+                    .execute()
+                )
+            )
+            rows = result.data or []
+        except Exception:
+            pass
+
+    total_meetings = result.count if result.count is not None else len(rows)
 
     return {
-        "meetings": result.data or [],
+        "meetings": rows,
         "total": total_meetings,
     }
 

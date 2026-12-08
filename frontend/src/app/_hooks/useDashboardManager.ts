@@ -86,6 +86,21 @@ export function useDashboardManager() {
     load(session.access_token);
   }, [authLoading, session, load, router]);
 
+  const hasInFlightMeeting = useMemo(
+    () => meetings.some((m) => m.status === "active" || m.status === "processing"),
+    [meetings]
+  );
+
+  // Poll quietly while any meeting is active/processing so ended calls clear without hard reload
+  useEffect(() => {
+    if (authLoading || !session?.access_token || !hasInFlightMeeting) return;
+    const interval = setInterval(() => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      load(session.access_token);
+    }, 10000);
+    return () => clearInterval(interval);
+  }, [authLoading, session?.access_token, hasInFlightMeeting, load]);
+
   const filtered = useMemo(() => {
     const q = search.toLowerCase();
     return meetings

@@ -285,7 +285,7 @@ export default function MeetingCard({
           <div className="flex-1 flex flex-col items-start justify-center gap-2 mt-1">
             <Md3LoadingIndicator size="sm" className="text-primary" />
             <p className="text-[11.5px] text-text-muted font-medium animate-pulse">
-              {meeting.status === "processing" ? "AI is generating executive summary…" : "AI is processing transcript…"}
+              {meeting.status === "processing" ? "AI is generating executive summary…" : "Live meeting in progress…"}
             </p>
           </div>
         ) : (

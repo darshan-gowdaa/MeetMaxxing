@@ -246,7 +246,7 @@ export default function MeetingDetailPage({ params }: { params: Promise<{ id: st
           <div className="flex flex-col gap-6">
             <MeetingFollowUpForm meeting={meeting} onScheduled={loadMeeting} />
 
-            <MeetingSummary meeting={meeting} />
+            <MeetingSummary meeting={meeting} onStatusChange={loadMeeting} />
 
             <MeetingDecisions decisions={meeting.decisions} />
 

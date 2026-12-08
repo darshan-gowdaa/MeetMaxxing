@@ -16,9 +16,10 @@ import { Md3LoadingIndicator } from "@/components/atoms/Md3Loading";
 
 interface MeetingSummaryProps {
   meeting: Meeting;
+  onStatusChange?: () => void;
 }
 
-export default function MeetingSummary({ meeting }: MeetingSummaryProps) {
+export default function MeetingSummary({ meeting, onStatusChange }: MeetingSummaryProps) {
   const [isForcing, setIsForcing] = useState(false);
   const [copied, setCopied] = useState(false);
 
@@ -45,6 +46,7 @@ export default function MeetingSummary({ meeting }: MeetingSummaryProps) {
       } else {
         await reprocessMeeting(meeting.id);
       }
+      onStatusChange?.();
     } catch (err) {
       console.error(err);
     } finally {

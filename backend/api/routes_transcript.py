@@ -19,7 +19,11 @@ from ..core.database import (
     get_supabase_admin,
     require_scoped_meeting,
 )
-from ..services.transcript import create_meeting_record, ingest_chunk
+from ..services.transcript import (
+    create_meeting_record,
+    get_active_meeting,
+    ingest_chunk,
+)
 
 router = APIRouter(prefix="/ingest", tags=["transcript"])
 
@@ -100,6 +104,30 @@ async def get_late_recap(
         },
     )
     return result
+
+
+@router.get("/active")
+async def get_active_meeting_endpoint(
+    meet_code: str = "",
+    user: dict = Depends(get_current_user),
+):
+    """Return active meeting for this user/org, optionally filtered by Meet code."""
+    record = await get_active_meeting(
+        org_id=user["org_id"],
+        user_id=user["user_id"],
+        meet_code=meet_code,
+    )
+    if not record:
+        return {"meeting": None}
+    return {
+        "meeting": {
+            "id": record.get("id"),
+            "title": record.get("title"),
+            "google_meet_link": record.get("google_meet_link"),
+            "start_at": record.get("start_at"),
+            "status": record.get("status"),
+        }
+    }
 
 
 @router.post("/start")
