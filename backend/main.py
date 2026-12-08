@@ -3,6 +3,7 @@ MeetMaxxing FastAPI application entry point.
 """
 
 import os
+import re
 import sys
 import warnings
 from contextlib import asynccontextmanager
@@ -51,7 +52,7 @@ from .core.config import settings
 from .core.security import RateLimitMiddleware, validate_production_secrets
 from .memory.qdrant_client import ensure_collection
 
-APP_VERSION = "1.2.0"
+APP_VERSION = "1.2.1"
 
 
 @asynccontextmanager
@@ -76,19 +77,57 @@ app = FastAPI(
 
 # De-duplicate the vercel.app origin — FRONTEND_URL may already be it
 _origins = list({settings.FRONTEND_URL, "https://meetmaxxing.vercel.app"})
+_origin_regex = (
+    r"^https://meetmaxxing(-[a-z0-9-]+)?\.vercel\.app$"
+    r"|^moz-extension://.*$"
+    r"|^chrome-extension://.*$"
+)
+_origin_pattern = re.compile(_origin_regex)
 
+
+class SecurityHeadersMiddleware:
+    """Pure ASGI security-header middleware (avoids BaseHTTPMiddleware TaskGroup exception wrapping)."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or scope.get("method") == "OPTIONS":
+            await self.app(scope, receive, send)
+            return
+
+        async def send_with_headers(message):
+            if message["type"] == "http.response.start":
+                headers = list(message.get("headers") or [])
+                headers.extend(
+                    [
+                        (b"x-content-type-options", b"nosniff"),
+                        (b"x-frame-options", b"DENY"),
+                        (b"x-xss-protection", b"1; mode=block"),
+                        (
+                            b"strict-transport-security",
+                            b"max-age=31536000; includeSubDomains",
+                        ),
+                    ]
+                )
+                message = {**message, "headers": headers}
+            await send(message)
+
+        await self.app(scope, receive, send_with_headers)
+
+
+# Register CORSMiddleware LAST so it wraps all outer layers (including error responses)
+app.add_middleware(GZipMiddleware, minimum_size=1000)
+app.add_middleware(RateLimitMiddleware)
+app.add_middleware(SecurityHeadersMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_origins,
-    allow_origin_regex=r"^https://meetmaxxing(-[a-z0-9-]+)?\.vercel\.app$|^moz-extension://.*$|^chrome-extension://.*$",
+    allow_origin_regex=_origin_regex,
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["*"],
 )
-
-
-app.add_middleware(RateLimitMiddleware)
-app.add_middleware(GZipMiddleware, minimum_size=1000)
 
 
 @app.exception_handler(Exception)
@@ -97,25 +136,17 @@ async def global_exception_handler(request: Request, exc: Exception):
         logger.error("Unhandled error: {}", repr(exc), exc_info=True)
     except Exception:
         pass
+    headers = {}
+    origin = request.headers.get("origin", "")
+    if origin and (origin in _origins or _origin_pattern.match(origin)):
+        headers["Access-Control-Allow-Origin"] = origin
+        headers["Access-Control-Allow-Credentials"] = "true"
+        headers["Vary"] = "Origin"
     return JSONResponse(
         status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
         content={"detail": "Internal server error occurred."},
+        headers=headers,
     )
-
-
-@app.middleware("http")
-async def secure_headers_middleware(request: Request, call_next):
-    # Skip on OPTIONS preflight — let CORS middleware handle it
-    if request.method == "OPTIONS":
-        return await call_next(request)
-    response = await call_next(request)
-    response.headers["X-Content-Type-Options"] = "nosniff"
-    response.headers["X-Frame-Options"] = "DENY"
-    response.headers["X-XSS-Protection"] = "1; mode=block"
-    response.headers["Strict-Transport-Security"] = (
-        "max-age=31536000; includeSubDomains"
-    )
-    return response
 
 
 app.include_router(auth_router)

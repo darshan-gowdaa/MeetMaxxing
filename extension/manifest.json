@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "MeetMaxxing — AI Meeting Copilot",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "Real-time AI suggestions, risk flags, and auto-summaries for Google Meet",
   "icons": {
     "16": "assets/icons/icon16.png",
@@ -44,9 +44,9 @@
     },
     {
       "matches": [
-        "https://meetmaxxing.vercel.app/extension-auth*",
-        "http://localhost:3000/extension-auth*",
-        "http://127.0.0.1:3000/extension-auth*"
+        "https://meetmaxxing.vercel.app/*",
+        "http://localhost:3000/*",
+        "http://127.0.0.1:3000/*"
       ],
       "js": ["auth-capture.js"],
       "run_at": "document_start"
