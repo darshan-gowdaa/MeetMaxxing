@@ -1,8 +1,7 @@
 import { useState } from "react";
-import { RiAddLine, RiQuestionLine, RiPlugLine, RiPulseLine } from "@remixicon/react";
+import { RiAddLine, RiQuestionLine, RiPlugLine, RiPulseLine, RiLoader4Line } from "@remixicon/react";
 import { Provider, ApiKey } from "../../types";
 import { ApiKeyBadge } from "../molecules/ApiKeyBadge";
-import { Md3LoadingIndicator } from "@/components/atoms/Md3Loading";
 
 export function ProviderCard({
   provider,
@@ -102,7 +101,7 @@ export function ProviderCard({
           >
             {isChecking ? (
               <>
-                <Md3LoadingIndicator size="sm" className="text-primary" />
+                <RiLoader4Line className="w-4 h-4 animate-spin text-primary" aria-hidden="true" />
                 <span className="text-text-muted">Testing...</span>
               </>
             ) : (

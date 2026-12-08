@@ -16,7 +16,6 @@ import { broadcastExtensionKeySync, toUserError } from "@/lib/errors";
 import { useAuth } from "@/lib/auth-context";
 import { useSnackbar } from "@/components/providers/SnackbarProvider";
 import { M3Select } from "@/components/atoms/M3Select";
-import { Md3LoadingIndicator } from "@/components/atoms/Md3Loading";
 
 const PROVIDER_NAMES: Record<string, string> = {
   google: "Google Gemini",
@@ -144,8 +143,9 @@ export function ModelSelection({
     [keys, selectedProvider]
   );
 
+  // Trigger model fetch when selected key identity changes, not during temporary status checks
   const activeKeySig = activeKeyForSelectedProvider
-    ? `${activeKeyForSelectedProvider.id}:${activeKeyForSelectedProvider.status}`
+    ? activeKeyForSelectedProvider.id
     : "none";
 
   // Fetch + ping live callable models ranked by intelligence for the active provider
@@ -589,13 +589,9 @@ export function ModelSelection({
             ) : (
               <>
                 {loadingModels && (
-                  <div className="flex items-center gap-2.5 p-3 rounded-2xl bg-surface2/40 border border-border/40 text-xs text-text-muted">
-                    <Md3LoadingIndicator size="sm" className="text-primary" />
-                    <span>
-                      Pinging live {getProviderName(selectedProvider)} models and
-                      sorting by intelligence...
-                    </span>
-                  </div>
+                  <p className="text-xs text-text-muted px-1">
+                    Checking live {getProviderName(selectedProvider)} model availability...
+                  </p>
                 )}
 
                 {modelFetchError && !loadingModels && (
@@ -626,15 +622,11 @@ export function ModelSelection({
                       type="button"
                       onClick={() => void fetchProviderModels(selectedProvider, true)}
                       disabled={loadingModels}
-                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-primary hover:underline disabled:opacity-50"
+                      className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-primary hover:underline disabled:opacity-60"
                       title="Ping all available models to verify working ones"
                     >
-                      {loadingModels ? (
-                        <Md3LoadingIndicator size="xs" className="text-primary" />
-                      ) : (
-                        <RiRefreshLine className="w-3.5 h-3.5" />
-                      )}
-                      <span>Ping &amp; Refresh</span>
+                      <RiRefreshLine className={`w-3.5 h-3.5 ${loadingModels ? "animate-spin" : ""}`} />
+                      <span>{loadingModels ? "Refreshing..." : "Ping & Refresh"}</span>
                     </button>
                   </div>
 

@@ -12,9 +12,9 @@ import {
   RiCheckLine,
   RiPulseLine,
   RiErrorWarningLine,
+  RiLoader4Line,
 } from "@remixicon/react";
 import { Provider, PreflightTestResponse, DiscoveredModel, PROVIDER_CONSOLE_URLS } from "../../types";
-import { Md3LoadingIndicator } from "@/components/atoms/Md3Loading";
 import { useDialogA11y } from "@/hooks/useDialogA11y";
 import { useSnackbar } from "@/components/providers/SnackbarProvider";
 import { BACKEND_URL } from "@/lib/api";
@@ -568,7 +568,7 @@ export function AddKeyDialog({
               >
                 {testing ? (
                   <>
-                    <Md3LoadingIndicator size="sm" />
+                    <RiLoader4Line className="w-3.5 h-3.5 animate-spin text-primary" />
                     <span>Testing Connection...</span>
                   </>
                 ) : (
@@ -663,7 +663,11 @@ export function AddKeyDialog({
                 disabled={saving || testing || !testResult?.valid}
                 className="px-6 h-12 sm:h-11 rounded-full bg-primary text-on-primary text-[14px] font-medium hover:bg-primary/90 transition-all min-w-[100px] flex items-center justify-center gap-2 disabled:opacity-60 disabled:cursor-not-allowed shadow-sm active:scale-[0.98] touch-manipulation"
               >
-                {saving ? <Md3LoadingIndicator size="sm" className="text-on-primary" /> : "Save Key"}
+                {saving ? (
+                  <RiLoader4Line className="w-4 h-4 animate-spin text-on-primary" />
+                ) : (
+                  "Save Key"
+                )}
               </button>
             </div>
           </div>

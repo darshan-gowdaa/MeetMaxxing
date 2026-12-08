@@ -12,7 +12,6 @@ import {
 } from "@remixicon/react";
 import { ApiKey } from "../../types";
 import { formatKeyStatusLabel, toUserError } from "@/lib/errors";
-import { Md3LoadingIndicator } from "@/components/atoms/Md3Loading";
 
 export function ApiKeyBadge({
   apiKey: key,
@@ -129,10 +128,11 @@ export function ApiKeyBadge({
           aria-expanded={showPopover}
         >
           <div className="relative flex h-2 w-2 shrink-0">
-            {key.status === "unchecked" && (
-              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-warning opacity-75" />
-            )}
-            <span className={`relative inline-flex rounded-full h-2 w-2 ${getDotColor()}`} />
+            <span
+              className={`relative inline-flex rounded-full h-2 w-2 ${
+                key.status === "unchecked" ? "bg-warning animate-pulse" : getDotColor()
+              }`}
+            />
           </div>
 
           {key.label && (
@@ -155,15 +155,12 @@ export function ApiKeyBadge({
           <button
             type="button"
             onClick={() => onCheck(key.id)}
+            disabled={key.status === "unchecked"}
             aria-label={`Check status of ${key.label || "API key"} ending ${key.last4}`}
-            className="w-7 h-7 flex items-center justify-center rounded-full hover:bg-surface-container-high dark:hover:bg-surface-container-highest transition-colors focus:outline-none"
-            title="Check status"
+            className="w-7 h-7 flex items-center justify-center rounded-full hover:bg-surface-container-high dark:hover:bg-surface-container-highest transition-colors focus:outline-none disabled:opacity-45"
+            title={key.status === "unchecked" ? "Checking connection..." : "Check status"}
           >
-            {key.status === "unchecked" ? (
-              <Md3LoadingIndicator size="xs" className="text-current" />
-            ) : (
-              <RiRefreshLine className="w-4 h-4" aria-hidden="true" />
-            )}
+            <RiRefreshLine className="w-4 h-4" aria-hidden="true" />
           </button>
           <button
             type="button"
