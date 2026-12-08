@@ -1,7 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 
 export const runtime = "nodejs";
-export const preferredRegion = "iad1";
 export const maxDuration = 25;
 
 const ALLOWED_GEMINI_PATH_RE =
@@ -10,7 +9,7 @@ const ALLOWED_GEMINI_PATH_RE =
 export async function POST(req: NextRequest) {
   try {
     const apiKey = (req.headers.get("x-goog-api-key") || "").trim();
-    if (!apiKey || apiKey.length < 16 || apiKey.length > 256) {
+    if (!/^AIza[A-Za-z0-9_-]{12,240}$/.test(apiKey)) {
       return NextResponse.json(
         { error: { code: 400, message: "Invalid Google API key header.", status: "INVALID_ARGUMENT" } },
         { status: 400 }
