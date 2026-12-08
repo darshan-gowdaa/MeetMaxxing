@@ -17,8 +17,8 @@ export function ProviderListSkeleton() {
               className="rounded-[24px] block"
               style={{
                 ["--m3e-card-shape" as string]: "24px",
-                ["--m3e-outlined-card-container-color" as string]: "color-mix(in srgb, var(--primary-container) 6%, var(--surface-container-low))",
-                ["--m3e-outlined-card-outline-color" as string]: "var(--border-strong)",
+                ["--m3e-outlined-card-container-color" as string]: "var(--surface-container-low)",
+                ["--m3e-outlined-card-outline-color" as string]: "var(--outline-variant)",
               }}
             >
               <div className="p-5 min-h-[164px] flex flex-col justify-between gap-4">

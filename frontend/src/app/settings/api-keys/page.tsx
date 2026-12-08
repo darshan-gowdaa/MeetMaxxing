@@ -230,10 +230,10 @@ export default function ApiKeysPage() {
                 </div>
                 <M3eCard
                   variant="filled"
-                  className="rounded-[24px] overflow-hidden block border border-border-strong/50"
+                  className="rounded-[28px] overflow-hidden block border border-outline-variant/15"
                   style={{
-                    ["--m3e-card-shape" as string]: "24px",
-                    ["--m3e-filled-card-container-color" as string]: "color-mix(in srgb, var(--primary-container) 12%, var(--surface-container-low))",
+                    ["--m3e-card-shape" as string]: "28px",
+                    ["--m3e-filled-card-container-color" as string]: "var(--surface-container-low)",
                   }}
                 >
                   {[...providers]

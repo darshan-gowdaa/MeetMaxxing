@@ -97,10 +97,10 @@
   --md-sys-color-outline:                   var(--outline);
   --md-sys-color-outline-variant:           var(--outline-variant);
 
-  /* Explicit M3E card & chip blue-tonal surface tokens */
+  /* Explicit M3E card & chip tonal surface tokens (aligned with app surface hierarchy) */
   --m3e-filled-card-container-color:        var(--surface-container-low);
   --m3e-outlined-card-container-color:      var(--surface-container-low);
-  --m3e-outlined-card-outline-color:        var(--border-strong);
+  --m3e-outlined-card-outline-color:        var(--outline-variant);
   --m3e-card-padding:                       0px;
   --m3e-chip-spacing:                       8px;
   --m3e-chip-padding-start:                 14px;
@@ -112,7 +112,7 @@
   --m3e-chip-selected-label-text-color:     var(--on-primary-container);
   --m3e-chip-selected-leading-icon-color:   var(--on-primary-container);
   --m3e-chip-selected-trailing-icon-color:  var(--on-primary-container);
-  --m3e-outlined-chip-outline-color:        var(--border-strong);
+  --m3e-outlined-chip-outline-color:        var(--outline-variant);
 
   /* ── M3 Expressive motion tokens (spring approximations) ───────────────
      Spatial springs overshoot (position/size) · Effects springs do not

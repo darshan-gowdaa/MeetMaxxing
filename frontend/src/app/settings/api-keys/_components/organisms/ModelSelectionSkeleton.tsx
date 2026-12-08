@@ -8,10 +8,10 @@ export function ModelSelectionSkeleton() {
   return (
     <M3eCard
       variant="filled"
-      className="rounded-[24px] w-full block border border-border-strong/60"
+      className="rounded-[28px] w-full block border border-outline-variant/15"
       style={{
-        ["--m3e-filled-card-container-color" as string]: "color-mix(in srgb, var(--primary-container) 12%, var(--surface-container-low))",
-        ["--m3e-card-shape" as string]: "24px",
+        ["--m3e-filled-card-container-color" as string]: "var(--surface-container-low)",
+        ["--m3e-card-shape" as string]: "28px",
       }}
     >
       <div className="p-6 sm:p-8 flex flex-col gap-6 min-h-[560px]">
