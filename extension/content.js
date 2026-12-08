@@ -1,7 +1,11 @@
 /**
  * MeetMaxxing Content Script — Orchestrator & Meeting Lifecycle
  */
+(function () {
 "use strict";
+
+if (window.__mm_orchestrator_loaded) return;
+window.__mm_orchestrator_loaded = true;
 
 var meetingId = null;
 var meetingStartTime = Date.now();
@@ -14,51 +18,96 @@ var stateDetectInterval = null; // periodic re-check until in-call detected
 window.meetingId = meetingId;
 window.meetingStartTime = meetingStartTime;
 
-function isActuallyInCall() {
-  // If we are on an explicit leave page or pre-join screen, not in call
-  if (document.querySelector('[data-is-leave-page="true"]')) return false;
-  if (document.querySelector('div[data-is-prejoin="true"], div[jscontroller="H4pA6c"]')) return false;
+function isElementVisible(el) {
+  if (!el || el.closest?.('[aria-hidden="true"]')) return false;
+  try {
+    const style = getComputedStyle(el);
+    if (style.display === "none" || style.visibility === "hidden" || style.opacity === "0") return false;
+    return el.getClientRects().length > 0;
+  } catch (e) {
+    return true;
+  }
+}
 
-  // ── 1. Leave / hangup button (red button) ──────────────────────────────────
-  // Check aria-labels, tooltips, jsname, class, and the universal red end-call SVG
-  const leaveBtn = document.querySelector(
+function queryVisible(selector) {
+  for (const el of document.querySelectorAll(selector)) {
+    if (isElementVisible(el)) return el;
+  }
+  return null;
+}
+
+function hasVisibleMaterialIcon(iconNames) {
+  const set = new Set(iconNames);
+  for (const btn of document.querySelectorAll('button, [role="button"]')) {
+    if (!isElementVisible(btn)) continue;
+    const icon = btn.querySelector('i, span.google-material-icons, span.material-symbols-outlined');
+    const txt = (icon?.textContent || "").trim().toLowerCase();
+    if (txt && set.has(txt)) return btn;
+  }
+  return null;
+}
+
+function isOnMeetRoomUrl() {
+  return location.hostname.includes("meet.google.com")
+    && location.pathname.length > 4
+    && !/^\/(landing|home|new|about|_\w*)\b/i.test(location.pathname);
+}
+
+function getMeetCodeFromLocation() {
+  const match = location.pathname.match(/^\/([a-z0-9\-]+)/i);
+  return match ? match[1] : "";
+}
+
+function isActuallyInCall() {
+  if (!isOnMeetRoomUrl()) return false;
+  // Visible explicit leave screen means not in call
+  if (queryVisible('[data-is-leave-page="true"]')) return false;
+
+  // ── 1. Visible Leave / hangup button (aria-label, jsname, or language-agnostic Material icon) ──
+  const leaveBtn = queryVisible(
     'button[aria-label*="leave" i], button[data-tooltip*="leave" i],' +
     'button[aria-label*="end call" i], button[data-tooltip*="end call" i],' +
     'button[aria-label*="hang up" i], button[data-tooltip*="hang up" i],' +
     'button[jsname="CQyAgc"], button.ftVzxd'
-  );
+  ) || hasVisibleMaterialIcon(["call_end"]);
   if (leaveBtn) return true;
 
-  // ── 2. Call controls bottom bar ───────────────────────────────────────────
-  const callControls = document.querySelector(
+  // ── 2. Visible call controls bottom bar paired with call controls ────────────────────────────
+  const callControls = queryVisible(
     'div[role="region"][aria-label*="call controls" i],' +
     'div[jscontroller="kAPstf"], div[jscontroller="crqnQb"], div.crqnQb,' +
     '[data-call-ended="false"]'
   );
-  const micOrCam = document.querySelector(
+  const micOrCam = queryVisible(
     'button[aria-label*="microphone" i], button[aria-label*="camera" i],' +
     'button[data-tooltip*="microphone" i], button[data-tooltip*="camera" i]'
-  );
-  if (callControls && micOrCam) return true;
+  ) || hasVisibleMaterialIcon(["mic", "mic_off", "videocam", "videocam_off"]);
+  const visibleCallOnly = queryVisible(
+    'button[aria-label*="caption" i], button[aria-label*="hand" i],' +
+    'button[aria-label*="chat" i], button[aria-label*="people" i],' +
+    'button[data-tooltip*="caption" i], button[data-tooltip*="hand" i],' +
+    'button[jsname="r8qRAd"], button[jsname="A5il2e"]'
+  ) || hasVisibleMaterialIcon(["closed_caption", "closed_caption_off", "front_hand", "back_hand", "present_to_all"]);
+  if (callControls && (micOrCam || visibleCallOnly)) return true;
 
-  // ── 3. Room URL with active meeting controls and NO lobby elements ──────────
-  // Meet room URLs follow /xxx-yyyy-zzz or similar format
-  const isRoomUrl = /^\/[a-z]{3,}-[a-z]{4}-[a-z]{3}/i.test(location.pathname)
-    || (/^\/[a-z0-9\-]{8,}/i.test(location.pathname) && !/^\/(landing|home|new|about)\b/i.test(location.pathname));
+  // ── 3. Visible meeting timer or active participant tiles without visible prejoin lobby ──────
+  if (queryVisible('[data-call-time], .r6xAKc')) return true;
 
-  if (isRoomUrl) {
-    // Check if any lobby button is present
-    let hasLobbyBtn = false;
+  // Check if any visible lobby button/heading is present
+  let hasLobbyUi = Boolean(queryVisible('div[data-is-prejoin="true"], div[jscontroller="H4pA6c"]'));
+  if (!hasLobbyUi) {
     for (const b of document.querySelectorAll('button, div[role="button"]')) {
+      if (!isElementVisible(b)) continue;
       const txt = (b.innerText || b.textContent || "").trim().toLowerCase();
       if (txt === "join now" || txt === "ask to join" || txt === "switch here") {
-        hasLobbyBtn = true;
+        hasLobbyUi = true;
         break;
       }
     }
-    // Check if any lobby heading is present
-    let hasLobbyHeading = false;
+  }
+  if (!hasLobbyUi) {
     for (const h of document.querySelectorAll('h1, h2, h3, [role="heading"], [jsname="r4nke"]')) {
+      if (!isElementVisible(h)) continue;
       const txt = (h.textContent || "").trim().toLowerCase();
       if (
         txt.includes("ready to join") ||
@@ -66,35 +115,24 @@ function isActuallyInCall() {
         txt.includes("do you want people to see you") ||
         txt.includes("do you want people to hear you")
       ) {
-        hasLobbyHeading = true;
+        hasLobbyUi = true;
         break;
       }
     }
-
-    if (!hasLobbyBtn && !hasLobbyHeading) {
-      // Require call-only controls (captions/hand/chat/people), not just mic/camera which appear in non-English pre-join lobbies
-      const callOnlyControls = document.querySelectorAll(
-        'button[aria-label*="caption" i], button[aria-label*="hand" i],' +
-        'button[aria-label*="chat" i], button[aria-label*="people" i],' +
-        'button[data-tooltip*="caption" i], button[data-tooltip*="hand" i],' +
-        'button[jsname="r8qRAd"], button[jsname="A5il2e"]'
-      );
-      if (callOnlyControls.length >= 1) return true;
-    }
   }
 
-  // ── 4. Meeting timer visible (shown only during active call) ────────────────
-  const timer = document.querySelector('[data-call-time], .r6xAKc');
-  if (timer) return true;
+  if (!hasLobbyUi && (visibleCallOnly || queryVisible('[data-participant-id], [data-requested-participant-id]'))) {
+    return true;
+  }
 
   return false;
 }
 
 function isPreJoinLobby() {
   if (isActuallyInCall()) return false;
-  // 1. Camera/mic permission dialog headings — "Do you want people to see/hear you?"
-  const permDialogs = document.querySelectorAll('h1, h2, h3, [role="heading"], [jsname="r4nke"]');
-  for (const el of permDialogs) {
+  // 1. Visible camera/mic permission dialog headings
+  for (const el of document.querySelectorAll('h1, h2, h3, [role="heading"], [jsname="r4nke"]')) {
+    if (!isElementVisible(el)) continue;
     const txt = (el.textContent || "").trim().toLowerCase();
     if (
       txt.includes("do you want people to see you") ||
@@ -103,25 +141,28 @@ function isPreJoinLobby() {
       txt.includes("allow microphone")
     ) return true;
   }
-  // 2. Standard lobby buttons
+  // 2. Visible standard lobby buttons
   for (const b of document.querySelectorAll('button, div[role="button"]')) {
+    if (!isElementVisible(b)) continue;
     const txt = (b.innerText || b.textContent || "").trim().toLowerCase();
     if (txt === "join now" || txt === "ask to join" || txt === "join and use a phone for audio" || txt === "switch here") return true;
   }
-  // 3. Lobby headings
+  // 3. Visible lobby headings
   for (const h of document.querySelectorAll('h1, h2, h3, div[role="heading"]')) {
+    if (!isElementVisible(h)) continue;
     const txt = (h.textContent || "").trim().toLowerCase();
     if (txt.includes("ready to join?") || txt.includes("check your audio and video") || txt.includes("getting ready")) return true;
   }
-  return Boolean(document.querySelector('div[data-is-prejoin="true"], div[jscontroller="H4pA6c"]'));
+  return Boolean(queryVisible('div[data-is-prejoin="true"], div[jscontroller="H4pA6c"]'));
 }
 
 function isActuallyLeftMeeting() {
   // Never treat pre-join or in-call states as "left meeting"
   if (isActuallyInCall() || isPreJoinLobby()) return false;
-  // Explicit leave page indicator
-  if (document.querySelector('[data-is-leave-page="true"]')) return true;
+  // Visible leave page indicator
+  if (queryVisible('[data-is-leave-page="true"]')) return true;
   for (const h of document.querySelectorAll('h1, h2, .roSPhc, div[role="heading"]')) {
+    if (!isElementVisible(h)) continue;
     const txt = (h.textContent || "").trim().toLowerCase();
     if (
       txt.includes("you left the meeting") ||
@@ -132,33 +173,27 @@ function isActuallyLeftMeeting() {
       return true;
     }
   }
-  // If none of the above conditions triggered, we are still on a Meet room URL —
-  // treat as NOT left (could be loading, lobby, permission screen, etc.)
-  const onMeetRoom = location.hostname.includes("meet.google.com")
-    && location.pathname.length > 4
-    && !location.pathname.includes("landing")
-    && !location.pathname.includes("home");
-  // Only return true (left) if we are definitively off the Meet room page
-  return !onMeetRoom;
+  // Only return true (left) if definitively off the Meet room URL
+  return !isOnMeetRoomUrl();
 }
 
 function startMeeting() {
-  const match = location.pathname.match(/^\/([a-z0-9\-]+)/i);
-  const meetCode = match ? match[1] : "";
+  const meetCode = getMeetCodeFromLocation();
 
   if (!isConsentGiven()) {
     if (chrome?.runtime?.id) {
-      chrome.storage.local.set({ meetingDetected: true, meetCode });
+      try { chrome.storage.local.set({ meetingDetected: true, meetCode }); } catch (e) {}
     }
     showConsentUI(() => startMeeting());
     return;
   }
 
   if (chrome?.runtime?.id) {
-    chrome.storage.local.remove("meetingDetected");
+    try { chrome.storage.local.remove("meetingDetected"); } catch (e) {}
   }
 
   isInCallSession = true;
+  stopStatePolling();
   consecutiveLeaveChecks = 0;
   window.meetingStartTime = meetingStartTime = Date.now();
   maxParticipants = 1;
@@ -169,14 +204,18 @@ function startMeeting() {
   title = meetCode && meetCode.length >= 3 ? `Meet - ${meetCode}` : (!title ? "Meet - Live Session" : `Meet - ${title}`);
 
   if (!meetingId) window.meetingId = meetingId = meetCode || ("live_" + Math.random().toString(36).slice(2, 9));
-  if (chrome?.runtime?.id) chrome.storage.local.set({ currentMeetingId: meetingId, meetingTitle: title, meetCode });
+  if (chrome?.runtime?.id) {
+    try { chrome.storage.local.set({ currentMeetingId: meetingId, meetingTitle: title, meetCode }); } catch (e) {}
+  }
 
   startCaptionObserver();
 
   safeSendMessage({ type: "START_MEETING", title, fallbackId: meetingId, meetCode }, (resp) => {
     if (resp?.meetingId) {
       window.meetingId = meetingId = resp.meetingId;
-      if (chrome?.runtime?.id) chrome.storage.local.set({ currentMeetingId: meetingId, meetingTitle: title, meetCode });
+      if (chrome?.runtime?.id) {
+        try { chrome.storage.local.set({ currentMeetingId: meetingId, meetingTitle: title, meetCode }); } catch (e) {}
+      }
     }
   });
 
@@ -199,7 +238,7 @@ function startMeeting() {
         console.log("[MeetMaxxing] Confirmed meeting end screen across multiple checks.");
         clearInterval(endCheckInterval);
         endCheckInterval = null;
-        endMeeting();
+        endMeeting(true);
       }
     } else {
       consecutiveLeaveChecks = 0;
@@ -207,7 +246,7 @@ function startMeeting() {
   }, 2000);
 }
 
-function endMeeting() {
+function endMeeting(notifyBackground = true) {
   if (!meetingId && !isInCallSession) return;
   isInCallSession = false;
   consecutiveLeaveChecks = 0;
@@ -218,19 +257,19 @@ function endMeeting() {
 
   const endingId = meetingId;
   window.meetingId = meetingId = null;
-  if (endingId) safeSendMessage({ type: "END_MEETING", meetingId: endingId, title: document.title, maxParticipants });
+  if (notifyBackground && endingId) {
+    safeSendMessage({ type: "END_MEETING", meetingId: endingId, title: document.title, maxParticipants, meetCode: getMeetCodeFromLocation() });
+  }
   if (chrome?.runtime?.id) {
-    chrome.storage.local.remove(["currentMeetingId", "meetingDetected"]);
+    try { chrome.storage.local.remove(["currentMeetingId", "meetingDetected"]); } catch (e) {}
   }
   console.log("[MeetMaxxing] Meeting ended cleanly.");
 }
 
 function detectMeetingState() {
-  const onMeetRoom = location.hostname.includes("meet.google.com") && location.pathname.length > 4 &&
-                     !/^\/(landing|home|new|about)\b/i.test(location.pathname);
-  if (!onMeetRoom) {
+  if (!isOnMeetRoomUrl()) {
     stopStatePolling();
-    if (isInCallSession || meetingId) endMeeting();
+    if (isInCallSession || meetingId) endMeeting(true);
     return;
   }
 
@@ -238,21 +277,20 @@ function detectMeetingState() {
   if (isPreJoinLobby()) {
     console.log("[MeetMaxxing] Pre-join / permission screen active. Awaiting user entrance...");
     if (typeof tryInjectPanel === "function") tryInjectPanel();
-    // Keep polling — user may grant permission and enter call soon
     startStatePolling();
     return;
   }
 
   if (isActuallyInCall()) {
-    stopStatePolling(); // found it — no more polling needed
     consecutiveLeaveChecks = 0;
     if (!isInCallSession || !meetingId) {
       console.log("[MeetMaxxing] In-call controls active! Starting session...");
       startMeeting();
-    } else if (!isCaptionObserverActive()) {
-      startCaptionObserver();
+      safeSendMessage({ type: "ENSURE_SIDE_PANEL_OPEN" });
+    } else {
+      stopStatePolling();
+      if (!isCaptionObserverActive()) startCaptionObserver();
     }
-    safeSendMessage({ type: "ENSURE_SIDE_PANEL_OPEN" });
     if (typeof tryInjectPanel === "function") tryInjectPanel();
   } else {
     // On a meet room URL but state not yet detected — keep polling for the UI to render
@@ -261,19 +299,16 @@ function detectMeetingState() {
 }
 
 // Periodic polling — detects call state when Meet SPA renders asynchronously or user waits in lobby.
-// Stops automatically once isInCallSession is confirmed or user navigates off room URL.
 function startStatePolling() {
   if (stateDetectInterval) return;
   let attempts = 0;
   stateDetectInterval = setInterval(() => {
     attempts++;
-    const onMeetRoom = location.hostname.includes("meet.google.com") && location.pathname.length > 4 &&
-                       !/^\/(landing|home|new|about)\b/i.test(location.pathname);
-    if (!onMeetRoom || isInCallSession) {
+    if (!isOnMeetRoomUrl() || isInCallSession) {
       stopStatePolling();
       return;
     }
-    // After 90s in lobby, back off to every 6s (attempts % 3 === 0) so long "Ask to join" waits still activate
+    // After 90s in lobby, back off to every 6s so long "Ask to join" waits still activate
     if (attempts > 45 && attempts % 3 !== 0) return;
     detectMeetingState();
   }, 2000);
@@ -286,8 +321,16 @@ function stopStatePolling() {
   }
 }
 
+window.__mm_onConsentRehydrated = () => {
+  if (isOnMeetRoomUrl() && !isInCallSession) {
+    detectMeetingState();
+  }
+};
+
 document.addEventListener("click", (e) => {
   const target = e.target;
+  // Never let clicks inside our own panel/toggle button or consent overlay trigger Meet handlers
+  if (target?.closest?.('#mm-panel-root, #meetmaxxing-consent-overlay')) return;
   const btn = target?.closest?.('button, [role="button"]');
   if (btn) {
     const txt = (btn.innerText || btn.textContent || "").trim().toLowerCase();
@@ -297,33 +340,60 @@ document.addEventListener("click", (e) => {
       setTimeout(() => { detectMeetingState(); startStatePolling(); }, 1500);
     }
   }
-  if (target?.closest?.('[aria-label*="Leave call" i], [data-tooltip*="Leave call" i], button[aria-label*="Leave" i], button[data-tooltip*="Leave" i], .VfPpkd-Bz112c-LgbsSe.yHy1rc.eT1oJ.ftVzxd, i[aria-label*="Leave call" i]')) {
+  if (target?.closest?.('[aria-label*="Leave call" i], [data-tooltip*="Leave call" i], button[aria-label*="Leave" i], button[data-tooltip*="Leave" i], .VfPpkd-Bz112c-LgbsSe.yHy1rc.eT1oJ.ftVzxd, i[aria-label*="Leave call" i]') ||
+      (btn && (btn.querySelector('i, span.google-material-icons, span.material-symbols-outlined')?.textContent || "").trim().toLowerCase() === "call_end")) {
     console.log("[MeetMaxxing] User clicked Leave call.");
     if (meetingId || isInCallSession) {
-      setTimeout(() => { if (isActuallyLeftMeeting()) endMeeting(); }, 1500);
+      setTimeout(() => { if (isActuallyLeftMeeting()) endMeeting(true); }, 1500);
     }
-  }
-  if (isInCallSession && location.hostname.includes("meet.google.com") && location.pathname.length > 4 && !location.pathname.includes("landing")) {
-    safeSendMessage({ type: "ENSURE_SIDE_PANEL_OPEN" });
   }
 }, { capture: true });
 
 const extRuntime = typeof chrome !== "undefined" && chrome.runtime?.id ? chrome.runtime : (typeof browser !== "undefined" && browser.runtime?.id ? browser.runtime : null);
 if (extRuntime?.onMessage) {
-  extRuntime.onMessage.addListener((msg) => {
-    if (msg.type === "REQUEST_END_MEETING") endMeeting();
-    if (msg.type === "GRANT_CONSENT" || msg.type === "CONSENT_GRANTED") {
-      consentGiven = true;
-      window.consentGiven = true;
-      try { localStorage.setItem("mm_consent_granted", "true"); } catch (e) {}
-      const overlay = document.getElementById("meetmaxxing-consent-overlay");
-      if (overlay) overlay.remove();
-      if (isActuallyInCall() && !isInCallSession) {
+  extRuntime.onMessage.addListener((msg, sender, sendResponse) => {
+    if (!msg || !msg.type) return;
+    if (msg.type === "REQUEST_END_MEETING") {
+      endMeeting(false);
+      if (sendResponse) sendResponse({ ok: true });
+    } else if (msg.type === "FLUSH_CAPTIONS") {
+      if (typeof flushAllUtterances === "function") flushAllUtterances();
+      if (sendResponse) sendResponse({ ok: true });
+    } else if (msg.type === "UPDATE_MEETING_ID" && msg.meetingId) {
+      window.meetingId = meetingId = msg.meetingId;
+    } else if (msg.type === "GET_MEET_STATE") {
+      const inCall = isActuallyInCall();
+      if (inCall && (!isInCallSession || !meetingId) && isConsentGiven()) {
         startMeeting();
+      } else if (!inCall && isOnMeetRoomUrl()) {
+        detectMeetingState();
+      }
+      if (sendResponse) {
+        sendResponse({
+          inCall,
+          isInCallSession,
+          meetingId,
+          meetCode: getMeetCodeFromLocation(),
+          consentGiven: isConsentGiven(),
+          title: document.title,
+        });
+      }
+      return true;
+    } else if (msg.type === "GRANT_CONSENT" || msg.type === "CONSENT_GRANTED") {
+      if (typeof applyConsentGranted === "function") {
+        applyConsentGranted();
+      } else {
+        consentGiven = true;
+        window.consentGiven = true;
+        try { localStorage.setItem("mm_consent_granted", "true"); } catch (e) {}
+        const overlay = document.getElementById("meetmaxxing-consent-overlay");
+        if (overlay) overlay.remove();
+        if (isActuallyInCall() && !isInCallSession) startMeeting();
       }
     }
   });
 }
+
 detectMeetingState();
 
 let lastUrl = location.href;
@@ -335,7 +405,7 @@ function handleUrlChange() {
     lastPathname = location.pathname;
     stopStatePolling();
     if (pathnameChanged && (isInCallSession || meetingId)) {
-      endMeeting();
+      endMeeting(true);
     }
     detectMeetingState();
   }
@@ -343,3 +413,9 @@ function handleUrlChange() {
 window.addEventListener("popstate", handleUrlChange);
 window.addEventListener("hashchange", handleUrlChange);
 setInterval(handleUrlChange, 1000);
+
+Object.assign(window, {
+  isActuallyInCall, isPreJoinLobby, isActuallyLeftMeeting,
+  detectMeetingState, startMeeting, endMeeting
+});
+})();

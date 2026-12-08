@@ -21,10 +21,11 @@ export function LiveTranscript({ transcriptLines, onClear }: { transcriptLines: 
     setAutoScroll(scrollHeight - Math.ceil(scrollTop) - clientHeight < 40);
   };
 
+  const lastLineText = transcriptLines.length > 0 ? transcriptLines[transcriptLines.length - 1]?.text : "";
   useEffect(() => {
     if (autoScroll && feedRef.current)
       setTimeout(() => { if (feedRef.current) feedRef.current.scrollTop = feedRef.current.scrollHeight; }, 50);
-  }, [transcriptLines.length, autoScroll, searchQuery]);
+  }, [transcriptLines.length, lastLineText, autoScroll, searchQuery]);
 
   return (
     <div className="bg-surface-container border-border rounded-[24px] border p-3 flex-1 flex flex-col min-h-0 transition-colors duration-300">

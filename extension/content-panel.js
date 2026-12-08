@@ -7,7 +7,11 @@
  *   We shift Google Meet's root app container left instead of squishing <body> width,
  *   because Meet uses position:fixed for all chrome and body.width has no visual effect.
  */
+(function () {
 "use strict";
+
+if (window.__mm_panel_loaded) return;
+window.__mm_panel_loaded = true;
 
 const runtimeAPI = typeof browser !== 'undefined' ? browser : chrome;
 
@@ -15,13 +19,19 @@ const MM_PANEL_WIDTH = 380; // px — keep in sync with CSS
 
 // Detect and return Google Meet's root app element to shift
 function getMeetRoot() {
-  return (
-    document.querySelector('div[jscontroller][id="app"]') ||
-    document.querySelector('div[data-call-ended]') ||
-    document.querySelector('c-wiz[data-view-id]') ||
-    document.querySelector('body > div:first-child') ||
-    document.body
-  );
+  const candidates = [
+    document.querySelector('div[jscontroller][id="app"]'),
+    document.querySelector('div[data-call-ended]'),
+    document.querySelector('c-wiz[data-view-id]'),
+    document.querySelector('body > div#yDmH0d'),
+    document.querySelector('body > div:first-child'),
+  ];
+  for (const el of candidates) {
+    if (el && el !== document.body && el.getBoundingClientRect().height > 200) {
+      return el;
+    }
+  }
+  return document.body;
 }
 
 function applyMeetShift(collapsed) {
@@ -55,11 +65,13 @@ function injectMeetMaxxingPanel() {
   panel.className = 'mm-panel';
 
   const toggleTab = document.createElement('button');
+  toggleTab.type = 'button';
   toggleTab.className = 'mm-toggle-tab';
   toggleTab.id = 'mm-toggle-btn';
   toggleTab.setAttribute('aria-label', 'Toggle MeetMaxxing Panel');
+  toggleTab.title = 'Collapse MeetMaxxing Panel';
   toggleTab.innerHTML = `
-    <svg class="mm-toggle-icon" viewBox="0 0 24 24">
+    <svg class="mm-toggle-icon" xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" aria-hidden="true">
       <path id="mm-toggle-path" d="M8.59 16.59L13.17 12 8.59 7.41 10 6l6 6-6 6-1.41-1.41z"/>
     </svg>
   `;
@@ -82,7 +94,9 @@ function injectMeetMaxxingPanel() {
   } catch (e) {}
 
   function applyState(skipAnimation) {
-    const pathEl = document.getElementById('mm-toggle-path');
+    const pathEl = toggleTab.querySelector('#mm-toggle-path');
+    toggleTab.setAttribute('aria-expanded', String(!isCollapsed));
+    toggleTab.title = isCollapsed ? 'Expand MeetMaxxing Panel' : 'Collapse MeetMaxxing Panel';
     if (isCollapsed) {
       panel.classList.add('mm-collapsed');
       if (pathEl) pathEl.setAttribute('d', 'M15.41 16.59L10.83 12l4.58-4.59L14 6l-6 6 6 6 1.41-1.41z');
@@ -100,7 +114,8 @@ function injectMeetMaxxingPanel() {
     } catch (e) {}
   }
 
-  toggleTab.addEventListener('click', () => {
+  toggleTab.addEventListener('click', (e) => {
+    e.stopPropagation();
     isCollapsed = !isCollapsed;
     applyState();
   });
@@ -144,21 +159,22 @@ function tryInjectPanel() {
   }
 }
 
-// Message listener — handles toolbar icon clicks routed from background.js
+// Message listener — handles toolbar icon clicks & auto-visibility routed from background.js
 runtimeAPI?.runtime?.onMessage?.addListener((msg, sender, sendResponse) => {
-  if (msg?.type === 'TOGGLE_PANEL' || msg?.type === 'TOGGLE_PANEL_OPEN') {
+  if (msg?.type === 'TOGGLE_PANEL' || msg?.type === 'TOGGLE_PANEL_OPEN' || msg?.type === 'ENSURE_PANEL_VISIBLE') {
     let panel = document.getElementById('mm-panel-root');
     if (!panel) {
       injectMeetMaxxingPanel();
       panel = document.getElementById('mm-panel-root');
     }
-    // Ensure panel is visible (not display:none) and mark explicitly opened
     if (panel) {
       panel.style.removeProperty('display');
-      panel.dataset.userOpened = 'true';
+      if (msg.type !== 'ENSURE_PANEL_VISIBLE') {
+        panel.dataset.userOpened = 'true';
+      }
     }
 
-    if (typeof window.__mm_togglePanel === 'function') {
+    if (msg.type !== 'ENSURE_PANEL_VISIBLE' && typeof window.__mm_togglePanel === 'function') {
       window.__mm_togglePanel(msg.type === 'TOGGLE_PANEL_OPEN' ? false : undefined);
     }
 
@@ -175,3 +191,4 @@ if (document.readyState === 'loading') {
 }
 
 Object.assign(window, { injectMeetMaxxingPanel, tryInjectPanel });
+})();

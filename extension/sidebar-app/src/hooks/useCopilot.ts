@@ -89,6 +89,8 @@ export function useCopilot() {
   });
   const [meetingDetected, setMeetingDetected] = useState<boolean>(false);
   const lastCopilotStateJsonRef = useRef<string>("");
+  const meetingIdRef = useRef<string>("");
+  meetingIdRef.current = meetingId;
 
   useEffect(() => {
     const timer = setInterval(() => {
@@ -127,35 +129,83 @@ export function useCopilot() {
     if (data.recap) setRecap(data.recap);
   };
 
+  const normalizeForDedup = (val: string) =>
+    val.toLowerCase().replace(/[^a-z0-9\s]/g, "").replace(/\s+/g, " ").trim();
+
+  const isRevisionOverlap = (oldText: string, newText: string) => {
+    const oldNorm = normalizeForDedup(oldText);
+    const newNorm = normalizeForDedup(newText);
+    if (!oldNorm || !newNorm) return false;
+    if (oldNorm === newNorm || newNorm.startsWith(oldNorm) || oldNorm.startsWith(newNorm) || newNorm.includes(oldNorm)) {
+      return true;
+    }
+    const oldWords = oldNorm.split(" ");
+    const newWords = newNorm.split(" ");
+    if (oldWords.length >= 2 && newWords.length >= 2 && oldWords[0] === newWords[0]) {
+      const oldSet = new Set(oldWords);
+      let shared = 0;
+      for (const w of newWords) if (oldSet.has(w)) shared++;
+      if (shared / Math.max(1, Math.min(oldWords.length, newWords.length)) >= 0.6) return true;
+    }
+    return false;
+  };
+
   const appendTranscriptChunk = (chunk: TranscriptChunk) => {
     if (!chunk || !chunk.text) return;
     const speaker = chunk.speaker || "Speaker";
     const text = chunk.text.trim();
     if (!text) return;
+    const utteranceId = chunk.utteranceId || (chunk as any).utterance_id || undefined;
+    const isFinal = chunk.isFinal !== undefined ? Boolean(chunk.isFinal) : true;
 
     setTranscriptLines((prev) => {
       const now = Date.now();
-      let updated;
+      // 1. Update matching utteranceId in place (smooth live streaming without duplicate lines)
+      if (utteranceId) {
+        for (let i = prev.length - 1; i >= Math.max(0, prev.length - 10); i--) {
+          if (prev[i].utteranceId === utteranceId) {
+            const updated = [...prev];
+            updated[i] = {
+              ...prev[i],
+              speaker,
+              text,
+              isFinal,
+              timestamp: now,
+              source: chunk.source || prev[i].source,
+            };
+            return updated;
+          }
+        }
+      }
+
+      // 2. Fallback merge/dedup against most recent line of same speaker
       if (prev.length > 0) {
         const last = prev[prev.length - 1];
         if (last.speaker === speaker) {
-          if (text === last.text) {
-             updated = [...prev];
-             updated[updated.length - 1] = { ...last, timestamp: now };
-             return updated;
+          const lastNorm = normalizeForDedup(last.text);
+          const newNorm = normalizeForDedup(text);
+          if (text === last.text || lastNorm === newNorm) {
+            const updated = [...prev];
+            updated[updated.length - 1] = { ...last, utteranceId: utteranceId || last.utteranceId, isFinal: isFinal || Boolean(last.isFinal), timestamp: now };
+            return updated;
           }
-          // We allow merging continuations up to 15 seconds to prevent unbounded bubble merging if they just keep talking
-          if (now - (last.timestamp || 0) < 15000) {
-            if (text.startsWith(last.text) || last.text.startsWith(text) || text.includes(last.text)) {
-              updated = [...prev];
-              updated[updated.length - 1] = { ...last, text: text.length > last.text.length ? text : last.text, timestamp: now, source: chunk.source || last.source };
+          if (now - (last.timestamp || 0) < 15000 && isRevisionOverlap(last.text, text)) {
+            if (!last.isFinal || newNorm.startsWith(lastNorm) || newNorm.includes(lastNorm)) {
+              const updated = [...prev];
+              updated[updated.length - 1] = {
+                ...last,
+                utteranceId: utteranceId || last.utteranceId,
+                text: text.length >= last.text.length || !last.isFinal ? text : last.text,
+                isFinal: isFinal || Boolean(last.isFinal),
+                timestamp: now,
+                source: chunk.source || last.source,
+              };
               return updated;
             }
           }
         }
       }
-      updated = [...prev, { speaker, text, timestamp: now, source: chunk.source }];
-      return updated;
+      return [...prev, { utteranceId, isFinal, speaker, text, timestamp: now, source: chunk.source }];
     });
   };
 
@@ -174,7 +224,10 @@ export function useCopilot() {
       if (res.authState) setAuthState(res.authState);
       if (res.backendStarting) setBackendStarting(true);
       if (res.mm_consent_granted !== undefined) setConsentGiven(Boolean(res.mm_consent_granted));
-      if (res.meetingDetected !== undefined) setMeetingDetected(Boolean(res.meetingDetected));
+      if (!res.currentMeetingId && res.meetingDetected !== undefined) setMeetingDetected(Boolean(res.meetingDetected));
+      if (!res.currentMeetingId) {
+        sendRuntimeMessage({ type: "SYNC_MEETING_STATE" });
+      }
     });
 
     const messageListener = (msg: any) => {
@@ -250,7 +303,7 @@ export function useCopilot() {
               if (prev.length === 0) return prev;
               const lastPrev = prev[prev.length - 1];
               const lastRes = res.transcript[res.transcript.length - 1];
-              if (lastPrev?.text === lastRes?.text && lastPrev?.speaker === lastRes?.speaker && lastPrev?.timestamp === lastRes?.timestamp) {
+              if (lastPrev?.text === lastRes?.text && lastPrev?.speaker === lastRes?.speaker && lastPrev?.timestamp === lastRes?.timestamp && lastPrev?.isFinal === lastRes?.isFinal && lastPrev?.utteranceId === lastRes?.utteranceId) {
                 return prev;
               }
             }
@@ -283,11 +336,8 @@ export function useCopilot() {
           setMeetingId(res.currentMeetingId);
           setIsEnded(false);
           setMeetingDetected(false);
-        } else {
-          setMeetingId((prevId) => {
-            if (prevId) setIsEnded(true);
-            return prevId;
-          });
+        } else if (meetingIdRef.current) {
+          setIsEnded(true);
         }
         if (res.meetingTitle) setMeetingTitle(res.meetingTitle);
         if (res.authToken !== undefined) setAuthToken(res.authToken || "");
@@ -295,7 +345,9 @@ export function useCopilot() {
         setBackendStarting(!!res.backendStarting);
         if (res.poweredBy) setPoweredBy(res.poweredBy);
         if (res.mm_consent_granted !== undefined) setConsentGiven(Boolean(res.mm_consent_granted));
-        if (res.meetingDetected !== undefined) setMeetingDetected(Boolean(res.meetingDetected));
+        if (!res.currentMeetingId && res.meetingDetected !== undefined) {
+          setMeetingDetected(Boolean(res.meetingDetected));
+        }
       });
       if (!ok) clearInterval(pollInterval);
     }, 1000);

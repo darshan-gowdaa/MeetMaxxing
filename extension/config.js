@@ -1,8 +1,8 @@
 // MeetMaxxing Extension Config
 // Detect environment: dev if unpacked extension, prod otherwise
-const _isDevHost = false;
+var _isDevHost = false;
 
-const MEETMAXXING_CONFIG = {
+var MEETMAXXING_CONFIG = globalThis.MEETMAXXING_CONFIG || {
   BASE_URL_BACKEND: _isDevHost ? "http://localhost:8000" : "https://meetmaxxing-api.onrender.com",
   BASE_URL_WEB: _isDevHost ? "http://localhost:3000" : "https://meetmaxxing.vercel.app",
   WS_URL: _isDevHost ? "ws://localhost:8000" : "wss://meetmaxxing-api.onrender.com",

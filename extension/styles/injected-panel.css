@@ -23,7 +23,8 @@
   transform: translateX(0) !important;
   transition: transform 0.35s cubic-bezier(0.2, 0, 0, 1),
               box-shadow 0.35s cubic-bezier(0.2, 0, 0, 1) !important;
-  overflow: hidden !important;
+  /* Allow collapse/expand tab at left: -32px to extend outside panel bounds */
+  overflow: visible !important;
 }
 
 /* ── Collapsed — panel slides fully off-screen right ─────── */
@@ -41,6 +42,7 @@
   border: none !important;
   background: transparent !important;
   display: block !important;
+  overflow: hidden !important;
 }
 
 /* ── Collapse / expand grab tab ──────────────────────────── */
@@ -53,27 +55,33 @@
   width: 32px !important;
   height: 72px !important;
   background: #1a1a1f !important;
-  border: 1px solid rgba(255, 255, 255, 0.1) !important;
+  border: 1px solid rgba(255, 255, 255, 0.14) !important;
   border-right: none !important;
   border-radius: 20px 0 0 20px !important;
-  color: #71717a !important;
+  color: #a1a1aa !important;
   cursor: pointer !important;
   display: flex !important;
   align-items: center !important;
   justify-content: center !important;
   box-shadow: -3px 0 12px rgba(0, 0, 0, 0.4) !important;
   padding: 0 !important;
+  margin: 0 !important;
+  min-width: 0 !important;
+  min-height: 0 !important;
+  box-sizing: border-box !important;
   outline: none !important;
+  overflow: visible !important;
+  visibility: visible !important;
+  opacity: 1 !important;
+  pointer-events: auto !important;
   transition: background 0.2s, color 0.2s, transform 0.2s !important;
   /* Keep tab visible even when panel is fully collapsed */
-  z-index: 1 !important;
+  z-index: 2 !important;
 }
 
-/* When collapsed, tab must still peek out from the right edge */
+/* When collapsed, tab sits flush against the viewport right edge */
 .mm-panel.mm-collapsed .mm-toggle-tab {
-  /* Tab stays at left edge of the off-screen panel (translateX(100%)),
-     so it ends up just at the viewport right edge */
-  left: -36px !important;
+  left: -32px !important;
   box-shadow: -4px 0 16px rgba(0, 0, 0, 0.5) !important;
 }
 
@@ -86,7 +94,10 @@
 .mm-toggle-icon {
   width: 20px !important;
   height: 20px !important;
+  flex-shrink: 0 !important;
   fill: currentColor !important;
   display: block !important;
+  visibility: visible !important;
+  opacity: 1 !important;
   pointer-events: none !important;
 }

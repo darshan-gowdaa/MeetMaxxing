@@ -5,7 +5,7 @@
  */
 "use strict";
 
-const ext = (() => {
+var ext = globalThis.ext || (() => {
   const isFx = typeof browser !== "undefined";
   const api = isFx ? browser : chrome;
 
@@ -146,3 +146,4 @@ const ext = (() => {
     storageOnChanged: api.storage.onChanged,
   };
 })();
+globalThis.ext = ext;

@@ -12,11 +12,22 @@ if (typeof importScripts === 'function' && typeof MEETMAXXING_CONFIG === 'undefi
 let ws = null;
 let activeMeetingId = null;
 let activeMeetTabId = null;
+let activeMeetCode = "";
 let activeMeetingMaxParticipants = 1;
 
 const BASE = MEETMAXXING_CONFIG.BASE_URL_BACKEND;
 const WS_BASE = MEETMAXXING_CONFIG.WS_URL;
-const STORAGE_CLEAR_KEYS = ["currentMeetingId", "activeMeetTabId", "activeMeetingMaxParticipants", "lastCopilotUpdate", "copilot_state", "transcript"];
+const STORAGE_CLEAR_KEYS = [
+  "currentMeetingId",
+  "activeMeetTabId",
+  "activeMeetCode",
+  "activeMeetingMaxParticipants",
+  "lastCopilotUpdate",
+  "copilot_state",
+  "transcript",
+  "meetingDetected",
+  "meetingStartTime",
+];
 
 // ─── Auth state machine ─────────────────────────────────────────────────────
 // The background worker is the single source of truth for auth. Content scripts
@@ -107,9 +118,10 @@ async function refreshAuthToken() {
 async function doRefresh() {
   const r = await ext.storage.get(["authRefreshToken"]);
   if (!r.authRefreshToken) {
-    // No refresh token: not a refreshable session.
-    await setAuthState(activeAuthToken ? "authenticated" : "anonymous");
-    return false;
+    // No refresh token: verify whether existing access token is still valid.
+    const valid = Boolean(activeAuthToken && !isTokenExpired(activeAuthToken));
+    await setAuthState(valid ? "authenticated" : (activeAuthToken ? "expired" : "anonymous"));
+    return valid;
   }
 
   // Rate-limit refresh attempts to avoid error loops. If the current access
@@ -199,6 +211,7 @@ async function wakeServer() {
 
 // ─── Auth-aware fetch with 401 auto-retry ────────────────────────────────────
 async function authFetch(url, options = {}) {
+  await ensureRehydrated();
   if (!activeAuthToken) {
     const ok = await refreshAuthToken();
     if (!ok) {
@@ -241,7 +254,14 @@ function connectWebSocket(meetingId) {
         ext.storage.set({ lastCopilotUpdate: update, copilot_state: update, poweredBy: update.powered_by });
         ext.broadcast({ type: "COPILOT_UPDATE", data: update });
       } else if (msg.type === "live_caption_chunk" && msg.chunk) {
-        ext.broadcast({ type: "LIVE_CAPTION_CHUNK", chunk: msg.chunk });
+        // Skip WS echo for DOM chunks already emitted locally via INGEST_CHUNK
+        const isEchoedDom = msg.chunk.source === "dom" && cachedTranscript.some((item) => {
+          if (msg.chunk.utterance_id && item.utteranceId === msg.chunk.utterance_id) return true;
+          return item.speaker === (msg.chunk.speaker || "Speaker") && item.text === (msg.chunk.text || "").trim();
+        });
+        if (!isEchoedDom) {
+          ext.broadcast({ type: "LIVE_CAPTION_CHUNK", chunk: msg.chunk });
+        }
       }
     } catch (e) {}
   };
@@ -285,10 +305,103 @@ function connectWebSocket(meetingId) {
   };
 }
 
-// ─── Keepalive alarm (keep Render awake while a meeting is live) ─────────────
+// ─── Keepalive alarm (keep Render awake + flush pending end calls) ───────────
+function isMeetRoomUrl(url) {
+  try {
+    const u = new URL(url);
+    if (!u.hostname.includes("meet.google.com")) return false;
+    return u.pathname.length > 4 && !/^\/(landing|home|new|about|_\w*)\b/i.test(u.pathname);
+  } catch (e) {
+    return false;
+  }
+}
+
+async function clearMeetCodeMapEntry(meetCode, meetingIdToClear) {
+  try {
+    const res = await ext.storage.get(["meetCodeMap"]);
+    const map = res.meetCodeMap || {};
+    let changed = false;
+    if (meetCode && map[meetCode]) {
+      delete map[meetCode];
+      changed = true;
+    }
+    if (meetingIdToClear) {
+      for (const [k, v] of Object.entries(map)) {
+        if (v?.id === meetingIdToClear) {
+          delete map[k];
+          changed = true;
+        }
+      }
+    }
+    if (changed) await ext.storage.set({ meetCodeMap: map });
+  } catch (e) {}
+}
+
+let flushingEndsPromise = null;
+async function flushPendingEnds() {
+  if (flushingEndsPromise) return flushingEndsPromise;
+  flushingEndsPromise = (async () => {
+    try {
+      const res = await ext.storage.get(["pendingEndMeetings"]);
+      const list = Array.isArray(res.pendingEndMeetings) ? res.pendingEndMeetings : [];
+      if (list.length === 0) return;
+
+      const now = Date.now();
+      const remaining = [];
+      for (const item of list) {
+        if (!item?.meetingId || (item.queuedAt && now - item.queuedAt > 86400000)) continue;
+        try {
+          const r = await authFetch(`${BASE}/meeting/${item.meetingId}/end`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(item.payload || { title: "Google Meet", attendees: [], max_participants: 1 }),
+          });
+          if (!r || (!r.ok && r.status !== 404 && r.status !== 403)) {
+            remaining.push(item);
+          }
+        } catch (e) {
+          remaining.push(item);
+        }
+      }
+      await ext.storage.set({ pendingEndMeetings: remaining });
+    } catch (e) {}
+  })().finally(() => {
+    flushingEndsPromise = null;
+  });
+  return flushingEndsPromise;
+}
+
+async function queueAndEndBackendMeeting(meetingIdToEnd, payload) {
+  if (!meetingIdToEnd) return;
+  try {
+    const res = await ext.storage.get(["pendingEndMeetings"]);
+    const list = Array.isArray(res.pendingEndMeetings) ? res.pendingEndMeetings : [];
+    const filtered = list.filter((item) => item?.meetingId && item.meetingId !== meetingIdToEnd);
+    filtered.push({ meetingId: meetingIdToEnd, payload, queuedAt: Date.now() });
+    await ext.storage.set({ pendingEndMeetings: filtered });
+  } catch (e) {}
+  await flushPendingEnds();
+}
+
 function setupKeepaliveAlarm() {
   if (!ext.api.alarms || !ext.api.alarms.onAlarm) return;
-  ext.api.alarms.create("meetingKeepalive", { periodInMinutes: 13 });
+  const ensureAlarm = (name, opts) => {
+    try {
+      if (ext.api.alarms.get) {
+        const maybeP = ext.api.alarms.get(name, (existing) => {
+          void ext.runtime?.lastError;
+          if (!existing) ext.api.alarms.create(name, opts);
+        });
+        if (maybeP && typeof maybeP.then === "function") {
+          maybeP.then((existing) => { if (!existing) ext.api.alarms.create(name, opts); }).catch(() => {});
+        }
+      } else {
+        ext.api.alarms.create(name, opts);
+      }
+    } catch (e) {}
+  };
+  ensureAlarm("meetingKeepalive", { periodInMinutes: 13 });
+  ensureAlarm("syncMeetings", { periodInMinutes: 1 });
   ext.api.alarms.onAlarm.addListener(async (a) => {
     if (a.name === "meetingKeepalive") {
       await ensureRehydrated();
@@ -296,6 +409,10 @@ function setupKeepaliveAlarm() {
         // Cheap ping — /health does not hit Qdrant.
         fetch(`${BASE}/health`).catch(() => {});
       }
+      await flushPendingEnds();
+    } else if (a.name === "syncMeetings") {
+      await ensureRehydrated();
+      await flushPendingEnds();
     } else if (a.name === "wsReconnect") {
       await ensureRehydrated();
       if (activeMeetingId && (!ws || ws.readyState === WebSocket.CLOSED)) {
@@ -306,24 +423,28 @@ function setupKeepaliveAlarm() {
 }
 
 // ─── Meeting lifecycle ───────────────────────────────────────────────────────
-function handleMeetingEnd() {
+async function handleMeetingEnd(explicitTitle) {
   const meetingIdToEnd = activeMeetingId;
-  if (meetingIdToEnd) {
-    authFetch(`${BASE}/meeting/${meetingIdToEnd}/end`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ title: "Google Meet", attendees: [], max_participants: activeMeetingMaxParticipants }),
-    }).catch(() => {});
-  }
+  const codeToClear = activeMeetCode;
+  const maxP = activeMeetingMaxParticipants;
   if (ws) { try { ws.close(); } catch (e) {} ws = null; }
   wsReconnectAttempts = 0;
   activeMeetingId = null;
   activeMeetTabId = null;
+  activeMeetCode = "";
   activeMeetingMaxParticipants = 1;
   cachedTranscript = [];
   if (transcriptFlushTimer) { clearTimeout(transcriptFlushTimer); transcriptFlushTimer = null; }
-  ext.storage.remove(STORAGE_CLEAR_KEYS);
+  await ext.storage.remove(STORAGE_CLEAR_KEYS);
+  await clearMeetCodeMapEntry(codeToClear, meetingIdToEnd);
   ext.broadcast({ type: "MEETING_ENDED", meetingId: meetingIdToEnd });
+  if (meetingIdToEnd) {
+    await queueAndEndBackendMeeting(meetingIdToEnd, {
+      title: explicitTitle || "Google Meet",
+      attendees: [],
+      max_participants: maxP || 1,
+    });
+  }
 }
 
 // In-memory transcript buffer to prevent async storage write races & reduce storage churn
@@ -338,25 +459,79 @@ function flushTranscriptToStorage() {
   ext.storage.set({ transcript: [...cachedTranscript] });
 }
 
+function normalizeForDedup(text) {
+  return String(text || "").toLowerCase().replace(/[^a-z0-9\s]/g, "").replace(/\s+/g, " ").trim();
+}
+
+function isRevisionOverlap(oldText, newText) {
+  const oldNorm = normalizeForDedup(oldText);
+  const newNorm = normalizeForDedup(newText);
+  if (!oldNorm || !newNorm) return false;
+  if (oldNorm === newNorm || newNorm.startsWith(oldNorm) || oldNorm.startsWith(newNorm) || newNorm.includes(oldNorm)) {
+    return true;
+  }
+  const oldWords = oldNorm.split(" ");
+  const newWords = newNorm.split(" ");
+  if (oldWords.length >= 2 && newWords.length >= 2 && oldWords[0] === newWords[0]) {
+    const oldSet = new Set(oldWords);
+    let shared = 0;
+    for (const w of newWords) if (oldSet.has(w)) shared++;
+    if (shared / Math.max(1, Math.min(oldWords.length, newWords.length)) >= 0.6) return true;
+  }
+  return false;
+}
+
 function persistChunk(chunk) {
   const now = Date.now();
-  if (cachedTranscript.length > 0) {
-    const last = cachedTranscript[cachedTranscript.length - 1];
-    if (last.speaker === (chunk.speaker || "Speaker") && now - (last.timestamp || 0) < 15000) {
-      const newText = (chunk.text || "").trim();
-      if (newText.startsWith(last.text) || last.text.startsWith(newText) || newText.includes(last.text)) {
-        cachedTranscript[cachedTranscript.length - 1] = {
-          ...last,
-          text: newText.length > last.text.length ? newText : last.text,
+  const speaker = chunk.speaker || "Speaker";
+  const newText = (chunk.text || "").trim();
+  if (!newText) return;
+  const utteranceId = chunk.utteranceId || chunk.utterance_id || undefined;
+  const isFinal = chunk.isFinal !== undefined ? Boolean(chunk.isFinal) : true;
+
+  // 1. Update matching utteranceId bubble in place (interim -> revision -> final)
+  if (utteranceId) {
+    for (let i = cachedTranscript.length - 1; i >= Math.max(0, cachedTranscript.length - 10); i--) {
+      if (cachedTranscript[i].utteranceId === utteranceId) {
+        cachedTranscript[i] = {
+          ...cachedTranscript[i],
+          speaker,
+          text: newText,
+          isFinal,
           timestamp: now,
+          source: chunk.source || cachedTranscript[i].source,
         };
-        if (!transcriptFlushTimer) transcriptFlushTimer = setTimeout(flushTranscriptToStorage, 300);
+        if (!transcriptFlushTimer) transcriptFlushTimer = setTimeout(flushTranscriptToStorage, 250);
         return;
       }
     }
   }
-  cachedTranscript.push({ speaker: chunk.speaker || "Speaker", text: (chunk.text || "").trim(), timestamp: now, source: chunk.source });
-  if (!transcriptFlushTimer) transcriptFlushTimer = setTimeout(flushTranscriptToStorage, 300);
+
+  // 2. Fallback deduplication / merge for same speaker within 15s
+  if (cachedTranscript.length > 0) {
+    const last = cachedTranscript[cachedTranscript.length - 1];
+    if (last.speaker === speaker && now - (last.timestamp || 0) < 15000) {
+      if (isRevisionOverlap(last.text, newText)) {
+        const lastNorm = normalizeForDedup(last.text);
+        const newNorm = normalizeForDedup(newText);
+        // Only merge if last wasn't a finalized unrelated sentence or new text supersedes it
+        if (!last.isFinal || newNorm.startsWith(lastNorm) || newNorm.includes(lastNorm) || lastNorm === newNorm) {
+          cachedTranscript[cachedTranscript.length - 1] = {
+            ...last,
+            utteranceId: utteranceId || last.utteranceId,
+            text: newText.length >= last.text.length || !last.isFinal ? newText : last.text,
+            isFinal: isFinal || Boolean(last.isFinal),
+            timestamp: now,
+          };
+          if (!transcriptFlushTimer) transcriptFlushTimer = setTimeout(flushTranscriptToStorage, 250);
+          return;
+        }
+      }
+    }
+  }
+
+  cachedTranscript.push({ utteranceId, isFinal, speaker, text: newText, timestamp: now, source: chunk.source });
+  if (!transcriptFlushTimer) transcriptFlushTimer = setTimeout(flushTranscriptToStorage, 250);
 }
 
 // Build recap text from raw backend response
@@ -409,24 +584,41 @@ async function rehydrateState() {
     cachedTranscript = storedTrans.transcript;
   }
 
-  const meet = await ext.storage.get(["currentMeetingId", "activeMeetTabId", "activeMeetingMaxParticipants"]);
-  if (meet.activeMeetTabId) activeMeetTabId = meet.activeMeetTabId;
+  const meet = await ext.storage.get(["currentMeetingId", "activeMeetTabId", "activeMeetCode", "meetCode", "activeMeetingMaxParticipants"]);
+  activeMeetCode = meet.activeMeetCode || meet.meetCode || "";
   if (meet.activeMeetingMaxParticipants) activeMeetingMaxParticipants = meet.activeMeetingMaxParticipants;
   if (meet.currentMeetingId) {
     const tabs = await ext.tabs.query({ url: "*://meet.google.com/*" });
-    if (!tabs || tabs.length === 0) {
+    const matchingTab =
+      (activeMeetCode && tabs.find((t) => t.url && t.url.includes(activeMeetCode))) ||
+      tabs.find((t) => t.id === meet.activeMeetTabId && isMeetRoomUrl(t.url)) ||
+      tabs.find((t) => isMeetRoomUrl(t.url)) ||
+      null;
+    if (!matchingTab) {
+      const staleId = meet.currentMeetingId;
+      const staleCode = activeMeetCode;
+      const staleMaxP = activeMeetingMaxParticipants;
       activeMeetingId = null;
       activeMeetTabId = null;
+      activeMeetCode = "";
       cachedTranscript = [];
       if (transcriptFlushTimer) { clearTimeout(transcriptFlushTimer); transcriptFlushTimer = null; }
-      ext.storage.remove(STORAGE_CLEAR_KEYS);
+      await ext.storage.remove(STORAGE_CLEAR_KEYS);
+      await clearMeetCodeMapEntry(staleCode, staleId);
+      queueAndEndBackendMeeting(staleId, { title: "Google Meet", attendees: [], max_participants: staleMaxP || 1 });
     } else {
       activeMeetingId = meet.currentMeetingId;
-      if (!activeMeetTabId) activeMeetTabId = tabs[0]?.id || null;
+      activeMeetTabId = matchingTab.id || null;
+      ext.storage.set({ activeMeetTabId });
       // Re-establish the WS connection for the still-live meeting.
       connectWebSocket(activeMeetingId);
     }
+  } else {
+    activeMeetingId = null;
+    activeMeetTabId = null;
+    activeMeetCode = "";
   }
+  flushPendingEnds();
 }
 
 // ─── Init ────────────────────────────────────────────────────────────────────
@@ -498,14 +690,30 @@ ext.onActionClicked(async (tab) => {
 
 ext.tabs.onRemoved.addListener(async (tabId) => {
   await ensureRehydrated();
-  if (activeMeetTabId === tabId) handleMeetingEnd();
+  if (activeMeetTabId === tabId) {
+    const tabs = await ext.tabs.query({ url: "*://meet.google.com/*" });
+    const alt = tabs.find((t) => t.id !== tabId && (activeMeetCode ? t.url?.includes(activeMeetCode) : isMeetRoomUrl(t.url)));
+    if (alt?.id) {
+      activeMeetTabId = alt.id;
+      ext.storage.set({ activeMeetTabId });
+    } else {
+      await handleMeetingEnd();
+    }
+  }
 });
 
 ext.tabs.onUpdated.addListener(async (tabId, changeInfo) => {
   if (!changeInfo.url) return;
   await ensureRehydrated();
-  if (activeMeetTabId === tabId && !changeInfo.url.includes("meet.google.com")) {
-    handleMeetingEnd();
+  if (activeMeetTabId === tabId && !isMeetRoomUrl(changeInfo.url)) {
+    const tabs = await ext.tabs.query({ url: "*://meet.google.com/*" });
+    const alt = tabs.find((t) => t.id !== tabId && (activeMeetCode ? t.url?.includes(activeMeetCode) : isMeetRoomUrl(t.url)));
+    if (alt?.id) {
+      activeMeetTabId = alt.id;
+      ext.storage.set({ activeMeetTabId });
+    } else {
+      await handleMeetingEnd();
+    }
   }
 });
 
@@ -537,12 +745,16 @@ ext.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     ext.storage.set({ mm_consent_granted: true });
     ext.broadcast({ type: "CONSENT_GRANTED" });
     ensureRehydrated().then(async () => {
+      const sentIds = new Set();
       if (activeMeetTabId) {
+        sentIds.add(activeMeetTabId);
         ext.sendTabMessage(activeMeetTabId, { type: "GRANT_CONSENT" });
-      } else {
-        const meetTabs = await ext.tabs.query({ url: "https://meet.google.com/*" });
-        for (const t of meetTabs || []) {
-          if (t.id) ext.sendTabMessage(t.id, { type: "GRANT_CONSENT" });
+      }
+      const meetTabs = await ext.tabs.query({ url: "https://meet.google.com/*" });
+      for (const t of meetTabs || []) {
+        if (t.id && !sentIds.has(t.id)) {
+          sentIds.add(t.id);
+          ext.sendTabMessage(t.id, { type: "GRANT_CONSENT" });
         }
       }
     });
@@ -572,41 +784,104 @@ ext.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 
   // ── Meeting messages ───────────────────────────────────────────────────────
+  if (msg.type === "SYNC_MEETING_STATE") {
+    (async () => {
+      await ensureRehydrated();
+      await flushPendingEnds();
+      const meetTabs = await ext.tabs.query({ url: "*://meet.google.com/*" });
+      const roomTabs = (meetTabs || []).filter((t) => isMeetRoomUrl(t.url));
+      let liveTab = null;
+      let liveState = null;
+
+      for (const t of roomTabs) {
+        if (!t.id) continue;
+        const st = await ext.sendTabMessage(t.id, { type: "GET_MEET_STATE" });
+        if (st && st.inCall) {
+          liveTab = t;
+          liveState = st;
+          break;
+        }
+      }
+
+      if (liveTab && liveState) {
+        activeMeetTabId = liveTab.id;
+        if (liveState.meetCode) activeMeetCode = liveState.meetCode;
+        ext.storage.set({ activeMeetTabId, activeMeetCode });
+        sendResponse({ active: Boolean(activeMeetingId || liveState.meetingId), meetingId: activeMeetingId || liveState.meetingId || null });
+        return;
+      }
+
+      // If no Meet room tab is open or none is in call while stale currentMeetingId lingered
+      if (activeMeetingId && roomTabs.length === 0) {
+        await handleMeetingEnd();
+      }
+      sendResponse({ active: Boolean(activeMeetingId), meetingId: activeMeetingId || null });
+    })();
+    return true;
+  }
+
   if (msg.type === "START_MEETING") {
     const meetCode = msg.meetCode || "";
     let title = msg.title || "";
     if (meetCode.length >= 3 && !title.startsWith("Meet - ")) title = `Meet - ${meetCode}`;
     else if (!title || title === "Google Meet") title = meetCode ? `Meet - ${meetCode}` : "Meet - Live Session";
 
-    activeMeetingId = msg.fallbackId || (typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : "live_" + Date.now());
-    activeMeetTabId = sender?.tab?.id || null;
-
-    const tabId = sender?.tab?.id || activeMeetTabId;
-    if (tabId) ext.sendTabMessage(tabId, { type: "TOGGLE_PANEL_OPEN" });
-
-    ext.storage.get(["meetCodeMap"]).then((res) => {
-      const meetCodeMap = res.meetCodeMap || {};
+    const tabId = sender?.tab?.id || null;
+    ensureRehydrated().then(async () => {
       const now = Date.now();
-      const existing = meetCode ? meetCodeMap[meetCode] : null;
+      const sameOngoingCall = Boolean(
+        activeMeetingId &&
+        meetCode &&
+        activeMeetCode === meetCode &&
+        activeMeetingId !== meetCode
+      );
+      const provisionalId = sameOngoingCall
+        ? activeMeetingId
+        : (msg.fallbackId || (typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : "live_" + now));
 
-      if (existing?.id && now - existing.timestamp < 43200000) {
-        activeMeetingId = existing.id;
-        const preservedStartTime = existing.timestamp; // Start time when first joined
-        ext.storage.set({ currentMeetingId: activeMeetingId, activeMeetTabId, meetingTitle: title, meetCode, meetingStartTime: preservedStartTime });
-        connectWebSocket(activeMeetingId);
-        ext.broadcast({ type: "MEETING_STARTED", meetingId: activeMeetingId, title, startTime: preservedStartTime, reused: true });
-        sendResponse({ success: true, meetingId: activeMeetingId });
-        return;
-      }
+      activeMeetingId = provisionalId;
+      activeMeetTabId = tabId || activeMeetTabId;
+      activeMeetCode = meetCode;
 
-      const persistAndStart = (id) => {
-        activeMeetingId = id;
-        meetCodeMap[meetCode] = { id: activeMeetingId, timestamp: now };
-        ext.storage.set({ meetCodeMap, currentMeetingId: activeMeetingId, activeMeetTabId, meetingTitle: title, meetingStartTime: now, transcript: [], copilot_state: null });
+      if (tabId) ext.sendTabMessage(tabId, { type: "ENSURE_PANEL_VISIBLE" });
+
+      const existingStorage = await ext.storage.get(["meetingStartTime", "meetCodeMap"]);
+      const startTime = sameOngoingCall && existingStorage.meetingStartTime ? existingStorage.meetingStartTime : now;
+      const meetCodeMap = existingStorage.meetCodeMap || {};
+
+      // Write provisional session immediately so sidebar never flashes "Not in a Meeting" during Render cold start
+      const initialStorage = {
+        currentMeetingId: provisionalId,
+        activeMeetTabId,
+        activeMeetCode: meetCode,
+        meetingTitle: title,
+        meetingStartTime: startTime,
+      };
+      if (!sameOngoingCall) {
+        initialStorage.transcript = [];
+        initialStorage.copilot_state = null;
         cachedTranscript = [];
-        connectWebSocket(activeMeetingId);
-        ext.broadcast({ type: "MEETING_STARTED", meetingId: activeMeetingId, title, startTime: now });
-        sendResponse({ success: true, meetingId: activeMeetingId });
+      }
+      await ext.storage.remove("meetingDetected");
+      await ext.storage.set(initialStorage);
+      ext.broadcast({ type: "MEETING_STARTED", meetingId: provisionalId, title, startTime, reused: sameOngoingCall });
+
+      // Always resolve/create canonical active UUID from backend (backend reuses active row for same meetCode)
+      const finalizeStart = async (resolvedId) => {
+        // Guard against meeting ending while /ingest/start was in flight
+        if (!activeMeetingId || (activeMeetCode && meetCode && activeMeetCode !== meetCode)) return;
+        const canonicalId = resolvedId || provisionalId;
+        activeMeetingId = canonicalId;
+        if (meetCode) {
+          meetCodeMap[meetCode] = { id: canonicalId, timestamp: startTime };
+          await ext.storage.set({ meetCodeMap, currentMeetingId: canonicalId, activeMeetTabId, activeMeetCode: meetCode, meetingTitle: title, meetingStartTime: startTime });
+        } else {
+          await ext.storage.set({ currentMeetingId: canonicalId, activeMeetTabId, meetingTitle: title, meetingStartTime: startTime });
+        }
+        if (tabId) ext.sendTabMessage(tabId, { type: "UPDATE_MEETING_ID", meetingId: canonicalId });
+        connectWebSocket(canonicalId);
+        ext.broadcast({ type: "MEETING_STARTED", meetingId: canonicalId, title, startTime, reused: true });
+        sendResponse({ success: true, meetingId: canonicalId });
       };
 
       authFetch(`${BASE}/ingest/start`, {
@@ -618,11 +893,11 @@ ext.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           if (!r || !r.ok) throw new Error(`HTTP ${r?.status || 500}`);
           return r.json();
         })
-        .then((data) => {
-          persistAndStart(data?.meeting_id || activeMeetingId);
-        })
+        .then((data) => finalizeStart(data?.meeting_id || provisionalId))
         .catch(() => {
-          persistAndStart(activeMeetingId);
+          const cached = meetCode ? meetCodeMap[meetCode] : null;
+          const fallback = cached?.id && (now - cached.timestamp < 43200000) ? cached.id : provisionalId;
+          finalizeStart(fallback);
         });
     });
     return true;
@@ -630,7 +905,7 @@ ext.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
   if (msg.type === "ENSURE_SIDE_PANEL_OPEN") {
     const tabId = sender?.tab?.id || activeMeetTabId;
-    if (tabId) ext.sendTabMessage(tabId, { type: "TOGGLE_PANEL_OPEN" });
+    if (tabId) ext.sendTabMessage(tabId, { type: "ENSURE_PANEL_VISIBLE" });
     return false;
   }
 
@@ -682,17 +957,27 @@ ext.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
     ensureRehydrated().then(async () => {
       persistChunk(chunk);
+      // Stream interim chunks to sidebar UI only; send finalized chunks to backend/Redis
+      if (chunk.isFinal === false) {
+        sendResponse({ success: true, interim: true });
+        return;
+      }
       const chunkMeetingId = msg.meetingId || activeMeetingId;
+      const backendPayload = {
+        ...chunk,
+        utterance_id: chunk.utteranceId || chunk.utterance_id,
+        meeting_id: chunkMeetingId,
+      };
       const handleSend = (id) => {
         if (ws && ws.readyState === WebSocket.OPEN) {
-          try { ws.send(JSON.stringify({ ...chunk, meeting_id: id })); } catch (e) {}
+          try { ws.send(JSON.stringify({ ...backendPayload, meeting_id: id })); } catch (e) {}
           sendResponse({ success: true });
         } else if (id) {
           if (!ws) connectWebSocket(id);
           authFetch(`${BASE}/ingest/transcript`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ ...chunk, meeting_id: id }),
+            body: JSON.stringify({ ...backendPayload, meeting_id: id }),
           }).then((r) => sendResponse({ success: Boolean(r && r.ok) })).catch(() => sendResponse({ success: false }));
         } else {
           sendResponse({ success: false });
@@ -711,34 +996,46 @@ ext.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 
   if (msg.type === "END_MEETING" || msg.type === "REQUEST_END_MEETING") {
-    if (ws) { try { ws.close(); } catch (e) {} ws = null; }
-    const meetingIdToEnd = activeMeetingId || msg.meetingId;
-    if (!meetingIdToEnd) { sendResponse({ success: true }); return false; }
+    (async () => {
+      await ensureRehydrated();
+      if (ws) { try { ws.close(); } catch (e) {} ws = null; }
+      const stored = await ext.storage.get(["currentMeetingId", "activeMeetCode", "activeMeetTabId"]);
+      const meetingIdToEnd = activeMeetingId || msg.meetingId || stored?.currentMeetingId;
+      const codeToClear = msg.meetCode || activeMeetCode || stored?.activeMeetCode || "";
+      const targetTabId = activeMeetTabId || stored?.activeMeetTabId;
+      const capturedMaxParticipants = msg.maxParticipants || activeMeetingMaxParticipants || 1;
 
-    const finishEnd = () => {
+      if (msg.type === "REQUEST_END_MEETING") {
+        if (targetTabId) ext.sendTabMessage(targetTabId, { type: "REQUEST_END_MEETING" });
+        const meetTabs = await ext.tabs.query({ url: "*://meet.google.com/*" });
+        for (const t of meetTabs || []) {
+          if (t.id && t.id !== targetTabId && isMeetRoomUrl(t.url)) {
+            ext.sendTabMessage(t.id, { type: "REQUEST_END_MEETING" });
+          }
+        }
+      }
+
       activeMeetingId = null;
       activeMeetTabId = null;
+      activeMeetCode = "";
       activeMeetingMaxParticipants = 1;
       wsReconnectAttempts = 0;
       cachedTranscript = [];
       if (transcriptFlushTimer) { clearTimeout(transcriptFlushTimer); transcriptFlushTimer = null; }
-      ext.storage.remove(STORAGE_CLEAR_KEYS);
+      await ext.storage.remove(STORAGE_CLEAR_KEYS);
+      await clearMeetCodeMapEntry(codeToClear, meetingIdToEnd);
       ext.broadcast({ type: "MEETING_ENDED", meetingId: meetingIdToEnd });
-      sendResponse({ success: true });
-    };
 
-    if (activeMeetingId) {
-      const capturedMaxParticipants = activeMeetingMaxParticipants;
-      activeMeetingId = null;
-      authFetch(`${BASE}/meeting/${meetingIdToEnd}/end`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ title: msg.title || "Google Meet", attendees: [], max_participants: msg.maxParticipants || capturedMaxParticipants || 1 }),
-      }).then(finishEnd).catch(finishEnd);
-      return true;
-    }
-    finishEnd();
-    return false;
+      if (meetingIdToEnd) {
+        await queueAndEndBackendMeeting(meetingIdToEnd, {
+          title: msg.title || "Google Meet",
+          attendees: [],
+          max_participants: capturedMaxParticipants,
+        });
+      }
+      sendResponse({ success: true });
+    })();
+    return true;
   }
 
   if (msg.type === "UPDATE_PARTICIPANTS") {
@@ -756,14 +1053,25 @@ ext.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (["FORCE_TEST_UPDATE", "ASK_SUGGESTIONS", "ASK_NEXT_QUESTION", "REQUEST_RECAP", "GENERATE_INSIGHTS"].includes(msg.type)) {
     // Need to resolve meeting id from message, memory, or local storage
     const resolveTargetId = async () => {
+      await ensureRehydrated();
       if (msg.meetingId) return msg.meetingId;
       if (activeMeetingId) return activeMeetingId;
       const res = await ext.storage.get(["currentMeetingId"]);
       return res?.currentMeetingId || null;
     };
 
+    // Flush any in-progress interim utterance on the active Meet tab before running AI insights
+    const flushActiveTabCaptions = async () => {
+      await ensureRehydrated();
+      if (activeMeetTabId) {
+        await ext.sendTabMessage(activeMeetTabId, { type: "FLUSH_CAPTIONS" });
+        await new Promise((r) => setTimeout(r, 80));
+      }
+    };
+
     if (msg.type === "GENERATE_INSIGHTS") {
       (async () => {
+        await flushActiveTabCaptions();
         const targetId = await resolveTargetId();
         if (!targetId) {
           sendResponse({ success: false, error: "No active meeting found" });
@@ -828,6 +1136,7 @@ ext.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     }
 
     (async () => {
+      await flushActiveTabCaptions();
       const targetId = await resolveTargetId();
       if (!targetId) {
         sendResponse({ success: false, error: "No active meeting found" });

@@ -1,4 +1,6 @@
 export interface TranscriptChunk {
+  utteranceId?: string;
+  isFinal?: boolean;
   speaker: string;
   text: string;
   timestamp?: number;
