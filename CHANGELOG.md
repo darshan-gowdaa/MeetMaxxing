@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.2.4](https://github.com/darshan-gowdaa/MeetMaxxing/compare/v1.2.3...v1.2.4) (2026-12-09)
+
+### Improvements
+
+* **Performance:** Self-host the frontend font, align compact loading placeholders, reduce repeated grid and transcript work, and load extension features and Markdown on demand.
+* **Providers:** Improve model discovery, Mistral verification and Gemini relay coverage; refine the API keys interface.
+* **Builds:** Correct session effect dependencies and split extension bundles to remove lint and build warnings.
+
 ## [1.2.0](https://github.com/darshan-gowdaa/MeetMaxxing/compare/v1.1.2...v1.2.0) (2026-12-08)
 
 ### New Features
