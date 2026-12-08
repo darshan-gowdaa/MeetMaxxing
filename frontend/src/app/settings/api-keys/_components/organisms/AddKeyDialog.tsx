@@ -13,6 +13,8 @@ import {
   RiPulseLine,
   RiErrorWarningLine,
 } from "@remixicon/react";
+import { M3eButton } from "@m3e/react/button";
+import { M3eIconButton } from "@m3e/react/icon-button";
 import { Provider, PreflightTestResponse, DiscoveredModel, PROVIDER_CONSOLE_URLS } from "../../types";
 import { Md3LoadingIndicator } from "@/components/atoms/Md3Loading";
 import { useDialogA11y } from "@/hooks/useDialogA11y";
@@ -415,7 +417,9 @@ export function AddKeyDialog({
               <img
                 src={`https://www.google.com/s2/favicons?domain=${domain}&sz=64`}
                 alt=""
-                className="w-7 h-7 rounded-xl"
+                width={28}
+                height={28}
+                className="w-7 h-7 rounded-xl object-contain"
                 aria-hidden="true"
               />
             ) : (
@@ -429,14 +433,13 @@ export function AddKeyDialog({
               </h2>
             </div>
           </div>
-          <button
-            type="button"
+          <M3eIconButton
             onClick={onCancel}
             aria-label="Close dialog"
-            className="min-w-[44px] min-h-[44px] flex items-center justify-center touch-manipulation rounded-full text-text-muted hover:text-text hover:bg-surface2 transition-colors"
+            className="touch-manipulation"
           >
-            <RiCloseLine className="w-5 h-5" />
-          </button>
+            <RiCloseLine className="w-5 h-5 text-text-muted" />
+          </M3eIconButton>
         </div>
 
         <form
@@ -523,18 +526,18 @@ export function AddKeyDialog({
                 placeholder="Paste your API key"
                 className="w-full bg-surface2 dark:bg-surface-container-low border border-border focus:border-primary rounded-xl px-4 py-2.5 pr-12 text-[16px] sm:text-sm text-text focus:outline-none transition-colors"
               />
-              <button
-                type="button"
+              <M3eIconButton
+                size="small"
                 onClick={() => setShowKey((s) => !s)}
                 aria-label={showKey ? "Hide API key" : "Show API key"}
-                className="absolute right-1 top-1/2 -translate-y-1/2 min-w-[44px] min-h-[44px] flex items-center justify-center touch-manipulation rounded-full text-text-muted hover:text-text transition-colors"
+                className="absolute right-1 top-1/2 -translate-y-1/2 touch-manipulation"
               >
                 {showKey ? (
-                  <RiEyeOffLine className="w-4 h-4" aria-hidden="true" />
+                  <RiEyeOffLine className="w-4 h-4 text-text-muted" aria-hidden="true" />
                 ) : (
-                  <RiEyeLine className="w-4 h-4" aria-hidden="true" />
+                  <RiEyeLine className="w-4 h-4 text-text-muted" aria-hidden="true" />
                 )}
-              </button>
+              </M3eIconButton>
             </div>
           </div>
 
@@ -560,24 +563,25 @@ export function AddKeyDialog({
           {/* Test Connection Button and Feedback display */}
           <div className="pt-1 space-y-2">
             <div className="flex items-center justify-between">
-              <button
-                type="button"
+              <M3eButton
+                variant="outlined"
+                size="small"
                 onClick={handleTestConnection}
                 disabled={testing || !keyValue.trim()}
-                className="px-3.5 py-1.5 rounded-full border border-border/80 hover:bg-surface2 text-xs font-semibold text-text transition-all flex items-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed"
+                className="h-9 min-w-[164px]"
               >
                 {testing ? (
                   <>
-                    <Md3LoadingIndicator size="xs" className="text-primary" />
+                    <Md3LoadingIndicator slot="icon" size="xs" className="text-primary" />
                     <span>Testing Connection...</span>
                   </>
                 ) : (
                   <>
-                    <RiPulseLine className="w-3.5 h-3.5 text-primary" />
+                    <RiPulseLine slot="icon" className="w-3.5 h-3.5 text-primary" />
                     <span>Test Connection</span>
                   </>
                 )}
-              </button>
+              </M3eButton>
             </div>
 
             {/* Preflight Test Results */}
@@ -650,25 +654,26 @@ export function AddKeyDialog({
               </a>
             ) : <span />}
             <div className="flex items-center gap-2">
-              <button
-                type="button"
+              <M3eButton
+                variant="text"
                 onClick={onCancel}
                 disabled={saving}
-                className="px-5 h-12 sm:h-11 rounded-full hover:bg-surface2 text-[14px] font-medium text-text transition-colors disabled:opacity-50 flex items-center justify-center touch-manipulation"
+                className="h-10"
               >
                 Cancel
-              </button>
-              <button
+              </M3eButton>
+              <M3eButton
+                variant="filled"
                 type="submit"
                 disabled={saving || testing || !testResult?.valid}
-                className="px-6 h-12 sm:h-11 rounded-full bg-primary text-on-primary text-[14px] font-medium hover:bg-primary/90 transition-all min-w-[100px] flex items-center justify-center gap-2 disabled:opacity-60 disabled:cursor-not-allowed shadow-sm active:scale-[0.98] touch-manipulation"
+                className="h-10 min-w-[112px]"
               >
                 {saving ? (
                   <Md3LoadingIndicator size="xs" className="text-on-primary" />
                 ) : (
                   "Save Key"
                 )}
-              </button>
+              </M3eButton>
             </div>
           </div>
         </form>

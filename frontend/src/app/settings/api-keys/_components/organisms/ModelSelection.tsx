@@ -15,6 +15,10 @@ import { authFetch } from "@/lib/api";
 import { broadcastExtensionKeySync, toUserError } from "@/lib/errors";
 import { useAuth } from "@/lib/auth-context";
 import { useSnackbar } from "@/components/providers/SnackbarProvider";
+import { M3eCard } from "@m3e/react/card";
+import { M3eButton } from "@m3e/react/button";
+import { M3eDivider } from "@m3e/react/divider";
+import { M3eFilterChip, M3eFilterChipSet } from "@m3e/react/chips";
 import { M3Select } from "@/components/atoms/M3Select";
 import { Md3LoadingIndicator } from "@/components/atoms/Md3Loading";
 
@@ -341,15 +345,18 @@ export function ModelSelection({
   );
 
   return (
-    <section className="relative z-20 bg-surface-container/35 border border-border/80 rounded-[32px] p-6 sm:p-8 shadow-sm backdrop-blur-sm transition-all duration-300">
-      <div className="absolute inset-0 rounded-[32px] overflow-hidden pointer-events-none">
-        <div className="absolute -top-16 -right-16 w-52 h-52 bg-primary/10 rounded-full blur-[60px]" />
-      </div>
-
+    <M3eCard
+      variant="filled"
+      className="relative z-20 rounded-[28px] p-6 sm:p-8 min-h-[348px]"
+      style={{
+        ["--m3e-card-shape" as string]: "28px",
+        ["--m3e-card-container-color" as string]: "var(--surface-container-low)",
+      }}
+    >
       {/* Header bar */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6 relative z-10">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6 min-h-[52px]">
         <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-[18px] bg-primary-container/40 text-primary flex items-center justify-center shrink-0 shadow-xs">
+          <div className="w-10 h-10 rounded-[18px] bg-primary-container text-on-primary-container flex items-center justify-center shrink-0">
             <RiCpuLine className="w-5 h-5" />
           </div>
           <div>
@@ -362,19 +369,19 @@ export function ModelSelection({
           </div>
         </div>
 
-        <div className="shrink-0 self-start sm:self-auto">
+        <div className="shrink-0 self-start sm:self-auto h-8 flex items-center">
           {isSmart ? (
-            <div className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-bold bg-primary-container text-on-primary-container border border-primary/25 shadow-xs transition-all">
+            <div className="inline-flex items-center gap-1.5 px-3.5 h-8 rounded-full text-xs font-bold bg-primary-container text-on-primary-container border border-primary/25">
               <RiSparklingFill className="w-3.5 h-3.5" />
               <span>Active: MeetMaxxing AI</span>
             </div>
           ) : !hasAnyUsableKey ? (
-            <div className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-bold bg-risk-container text-on-risk-container border border-risk/30 shadow-xs transition-all">
+            <div className="inline-flex items-center gap-1.5 px-3.5 h-8 rounded-full text-xs font-bold bg-risk-container text-on-risk-container border border-risk/30">
               <RiErrorWarningLine className="w-3.5 h-3.5" />
               <span>Key Needed</span>
             </div>
           ) : (
-            <div className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-bold bg-warning-container text-on-warning-container border border-warning/30 shadow-xs transition-all">
+            <div className="inline-flex items-center gap-1.5 px-3.5 h-8 rounded-full text-xs font-bold bg-warning-container text-on-warning-container border border-warning/30">
               <RiKey2Fill className="w-3.5 h-3.5" />
               <span className="truncate max-w-[190px]">
                 Active: {modelId ? `Custom (${activeModel?.name || modelId})` : "Custom Key"}
@@ -523,7 +530,7 @@ export function ModelSelection({
           </div>
         ) : (
           <div className="flex flex-col gap-4">
-            {/* Provider selection tabs */}
+            {/* Provider selection tabs (M3E FilterChipSet) */}
             <div>
               <div className="flex items-center justify-between mb-2">
                 <label className="text-[11px] font-bold uppercase tracking-wider text-text-muted">
@@ -533,7 +540,7 @@ export function ModelSelection({
                   {keys.length} key{keys.length > 1 ? "s" : ""} connected
                 </span>
               </div>
-              <div className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-none">
+              <M3eFilterChipSet className="min-h-[36px] flex flex-wrap gap-1.5">
                 {(providerTabs.length > 0 ? providerTabs : ALL_SUPPORTED_PROVIDERS).map((pId) => {
                   const hasKey = keys.some(
                     (k) => k.provider_id === pId && k.status !== "invalid"
@@ -541,101 +548,102 @@ export function ModelSelection({
                   const isSelected = selectedProvider === pId;
 
                   return (
-                    <button
+                    <M3eFilterChip
                       key={pId}
-                      type="button"
+                      variant="outlined"
+                      selected={isSelected}
                       onClick={() => setSelectedProvider(pId)}
-                      className={`px-3 py-1.5 rounded-full text-xs font-semibold shrink-0 transition-all flex items-center gap-1.5 border ${
-                        isSelected
-                          ? "bg-primary text-on-primary border-primary shadow-xs"
-                          : hasKey
-                          ? "bg-surface-container-high/60 border-border/80 text-text hover:bg-surface-container-highest"
-                          : "bg-surface/40 border-border/40 text-text-muted hover:text-text"
-                      }`}
+                      className="h-8"
                     >
                       <span>{getProviderName(pId)}</span>
                       {hasKey && (
                         <span
+                          slot="trailing-icon"
                           className={`w-1.5 h-1.5 rounded-full ${
-                            isSelected ? "bg-on-primary" : "bg-success"
+                            isSelected ? "bg-primary" : "bg-success"
                           }`}
                         />
                       )}
-                    </button>
+                    </M3eFilterChip>
                   );
                 })}
-              </div>
+              </M3eFilterChipSet>
             </div>
 
+            <M3eDivider />
+
             {!hasKeyForSelectedProvider ? (
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 rounded-[22px] bg-surface2/60 border border-border/80 text-xs">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 rounded-[20px] bg-surface-container border border-outline-variant/40 text-xs min-h-[84px]">
                 <div className="flex items-center gap-2.5 text-text-muted">
                   <RiInformationLine className="w-4 h-4 text-warning shrink-0" />
                   <span>
-                    No working key configured for{" "}
-                    <strong>{getProviderName(selectedProvider)}</strong>. Add a
-                    key below to test and rank available models.
+                    No key connected for <strong>{getProviderName(selectedProvider)}</strong> yet. Add
+                    one below to verify and rank live models.
                   </span>
                 </div>
                 {onAddKey && (
-                  <button
-                    type="button"
-                    onClick={onAddKey}
-                    className="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-full bg-primary-container text-on-primary-container text-xs font-bold hover:brightness-105 shrink-0"
-                  >
-                    <RiAddLine className="w-3.5 h-3.5" /> Configure key
-                  </button>
+                  <M3eButton variant="tonal" size="small" onClick={onAddKey} className="h-9 shrink-0">
+                    <RiAddLine slot="icon" className="w-4 h-4" />
+                    Configure key
+                  </M3eButton>
                 )}
               </div>
             ) : (
-              <>
-                {loadingModels && (
-                  <p className="text-xs text-text-muted px-1">
-                    Checking live {getProviderName(selectedProvider)} model availability...
-                  </p>
-                )}
-
-                {modelFetchError && !loadingModels && (
-                  <div className="flex items-center justify-between gap-3 p-3.5 rounded-2xl bg-risk-container/40 border border-risk/30 text-xs text-text">
-                    <span>{modelFetchError}</span>
-                    {onAddKey && (
-                      <button
-                        type="button"
-                        onClick={onAddKey}
-                        className="text-xs font-bold text-primary hover:underline shrink-0"
-                      >
-                        Re-verify key
-                      </button>
-                    )}
-                  </div>
-                )}
+              <div className="flex flex-col gap-2 min-h-[132px]">
+                {/* Reserved fixed-height status strip (0px CLS when loading or error toggles) */}
+                <div className="min-h-[24px] flex items-center justify-between gap-3">
+                  {loadingModels ? (
+                    <p className="text-xs text-text-muted">
+                      Checking live {getProviderName(selectedProvider)} model availability...
+                    </p>
+                  ) : modelFetchError ? (
+                    <div className="flex items-center justify-between gap-3 w-full text-xs text-risk">
+                      <span className="truncate">{modelFetchError}</span>
+                      {onAddKey && (
+                        <button
+                          type="button"
+                          onClick={onAddKey}
+                          className="text-xs font-bold text-primary hover:underline shrink-0"
+                        >
+                          Re-verify key
+                        </button>
+                      )}
+                    </div>
+                  ) : (
+                    <span className="text-xs text-text-muted">
+                      {availableModelsForProvider.length} verified model
+                      {availableModelsForProvider.length === 1 ? "" : "s"} sorted by intelligence
+                    </span>
+                  )}
+                </div>
 
                 {/* Model dropdown sorted highest intelligence first */}
                 <div className="flex flex-col gap-1.5">
-                  <div className="flex items-center justify-between max-w-xl">
+                  <div className="flex items-center justify-between max-w-xl h-8">
                     <label
                       htmlFor="model-select"
                       className="text-[11px] font-bold uppercase tracking-wider text-text-muted"
                     >
                       Preferred Model (Ranked by Intelligence)
                     </label>
-                    <button
-                      type="button"
+                    <M3eButton
+                      variant="text"
+                      size="extra-small"
                       onClick={() => void fetchProviderModels(selectedProvider, true)}
                       disabled={loadingModels}
-                      className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-primary hover:underline disabled:opacity-60"
+                      className="h-8 min-w-[128px]"
                       title="Ping all available models to verify working ones"
                     >
                       {loadingModels ? (
-                        <Md3LoadingIndicator size="xs" className="text-primary" />
+                        <Md3LoadingIndicator slot="icon" size="xs" className="text-primary" />
                       ) : (
-                        <RiRefreshLine className="w-3.5 h-3.5" />
+                        <RiRefreshLine slot="icon" className="w-3.5 h-3.5" />
                       )}
                       <span>{loadingModels ? "Refreshing..." : "Ping & Refresh"}</span>
-                    </button>
+                    </M3eButton>
                   </div>
 
-                  <div className="relative max-w-xl">
+                  <div className="relative max-w-xl min-h-[48px]">
                     <M3Select
                       id="model-select"
                       value={modelId}
@@ -673,33 +681,36 @@ export function ModelSelection({
                   </div>
                 </div>
 
-                {(activeModel || modelId) && (
-                  <div className="flex flex-wrap items-center gap-2 pt-1 text-xs">
-                    <span className="px-2.5 py-1 rounded-full bg-surface-container-highest border border-border/80 font-mono text-[11px] text-text">
-                      {activeModel?.id || modelId}
-                    </span>
-                    {activeModel?.intelligence_tier && (
-                      <span className="px-2.5 py-1 rounded-full bg-tertiary-container text-on-tertiary-container text-[11px] font-semibold">
-                        {activeModel.intelligence_tier}
+                {/* Reserved metadata strip (zero vertical shift when model resolves) */}
+                <div className="flex flex-wrap items-center gap-2 pt-1 text-xs min-h-[30px]">
+                  {(activeModel || modelId) && (
+                    <>
+                      <span className="px-2.5 py-0.5 rounded-full bg-surface-container-highest border border-outline-variant/40 font-mono text-[11px] text-text">
+                        {activeModel?.id || modelId}
                       </span>
-                    )}
-                    {activeModel?.context_window && (
-                      <span className="px-2.5 py-1 rounded-full bg-primary/10 border border-primary/20 text-[11px] font-semibold text-primary">
-                        {formatContextWindow(activeModel.context_window)}
-                      </span>
-                    )}
-                    {typeof activeModel?.latency_ms === "number" && (
-                      <span className="px-2.5 py-1 rounded-full bg-success/10 border border-success/20 text-[11px] font-semibold text-success">
-                        {activeModel.latency_ms} ms
-                      </span>
-                    )}
-                  </div>
-                )}
-              </>
+                      {activeModel?.intelligence_tier && (
+                        <span className="px-2.5 py-0.5 rounded-full bg-tertiary-container text-on-tertiary-container text-[11px] font-semibold">
+                          {activeModel.intelligence_tier}
+                        </span>
+                      )}
+                      {activeModel?.context_window && (
+                        <span className="px-2.5 py-0.5 rounded-full bg-primary/10 border border-primary/20 text-[11px] font-semibold text-primary">
+                          {formatContextWindow(activeModel.context_window)}
+                        </span>
+                      )}
+                      {typeof activeModel?.latency_ms === "number" && (
+                        <span className="px-2.5 py-0.5 rounded-full bg-success/10 border border-success/20 text-[11px] font-semibold text-success">
+                          {activeModel.latency_ms} ms
+                        </span>
+                      )}
+                    </>
+                  )}
+                </div>
+              </div>
             )}
           </div>
         )}
       </div>
-    </section>
+    </M3eCard>
   );
 }

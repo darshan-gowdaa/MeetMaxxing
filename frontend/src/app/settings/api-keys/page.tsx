@@ -3,6 +3,8 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { AnimatePresence } from "framer-motion";
 import { RiKey2Line, RiPlugLine } from "@remixicon/react";
+import { M3eCard } from "@m3e/react/card";
+import { M3eDivider } from "@m3e/react/divider";
 import { useAuth } from "@/lib/auth-context";
 import { Provider, ApiKey } from "./types";
 import { useSnackbar } from "@/components/providers/SnackbarProvider";
@@ -212,7 +214,7 @@ export default function ApiKeysPage() {
           <ModelSelection keys={keys} providers={providers} onAddKey={handleScrollToProviders} />
 
           <div className="flex flex-col gap-8">
-            {providers.filter(p => keys.some(k => k.provider_id === p.id)).length > 0 && (
+            {providers.filter((p) => keys.some((k) => k.provider_id === p.id)).length > 0 && (
               <div id="configured-providers" className="flex flex-col gap-3 scroll-mt-24">
                 <div className="flex flex-col gap-1 px-1">
                   <h2 className="text-base font-bold text-text flex items-center gap-2">
@@ -220,68 +222,77 @@ export default function ApiKeysPage() {
                     Configured Providers
                   </h2>
                   <p className="text-xs text-text-muted">
-                    Active API keys connected to your workspace. Test live latency or remove credentials.
+                    Active API keys connected to your workspace. Test live latency or manage keys.
                   </p>
                 </div>
-                <div className="flex flex-col bg-surface-container-low rounded-[28px] border border-outline-variant/15 overflow-hidden shadow-none">
+                <M3eCard
+                  variant="filled"
+                  className="rounded-[28px] overflow-hidden"
+                  style={{
+                    ["--m3e-card-shape" as string]: "28px",
+                    ["--m3e-card-container-color" as string]: "var(--surface-container-low)",
+                  }}
+                >
                   {[...providers]
-                    .filter(p => keys.some(k => k.provider_id === p.id))
+                    .filter((p) => keys.some((k) => k.provider_id === p.id))
                     .map((provider, idx, arr) => {
-                      const providerKeys = keys.filter(k => k.provider_id === provider.id);
+                      const providerKeys = keys.filter((k) => k.provider_id === provider.id);
                       return (
-                        <div key={provider.id} className={idx !== arr.length - 1 ? "border-b border-outline-variant/15" : ""}>
-                          <ProviderCard 
-                            provider={provider} 
-                            apiKeys={providerKeys} 
+                        <div key={provider.id}>
+                          <ProviderCard
+                            provider={provider}
+                            apiKeys={providerKeys}
+                            layout="row"
                             onAdd={() => setAddDialog(provider)}
                             onCheck={handleCheckStatus}
                             onDelete={handleDelete}
                             onHelp={() => setHelpDrawer(provider)}
                           />
+                          {idx !== arr.length - 1 && <M3eDivider />}
                         </div>
                       );
                     })}
-                </div>
+                </M3eCard>
               </div>
             )}
 
-            <div id="available-providers" className="flex flex-col gap-3 scroll-mt-24">
-              <div className="flex flex-col gap-1 px-1">
-                <h2 className="text-base font-bold text-text flex items-center gap-2">
-                  <RiPlugLine className="w-4 h-4 text-primary" />
-                  Available Providers
-                </h2>
-                <p className="text-xs text-text-muted">
-                  Connect additional frontier models and fast inference backends. Free tier providers are prioritized.
-                </p>
+            {providers.some((p) => !keys.some((k) => k.provider_id === p.id)) && (
+              <div id="available-providers" className="flex flex-col gap-3 scroll-mt-24">
+                <div className="flex flex-col gap-1 px-1">
+                  <h2 className="text-base font-bold text-text flex items-center gap-2">
+                    <RiPlugLine className="w-4 h-4 text-primary" />
+                    {keys.length > 0 ? "Available Providers" : "Connect a Provider"}
+                  </h2>
+                  <p className="text-xs text-text-muted">
+                    Choose any supported provider to store encrypted credentials and rank live models.
+                  </p>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
+                  {[...providers]
+                    .filter((p) => !keys.some((k) => k.provider_id === p.id))
+                    .sort((a, b) => {
+                      const aFree = a.pricing === "Free Tier";
+                      const bFree = b.pricing === "Free Tier";
+                      if (aFree && !bFree) return -1;
+                      if (!aFree && bFree) return 1;
+                      return 0;
+                    })
+                    .map((provider) => (
+                      <ProviderCard
+                        key={provider.id}
+                        provider={provider}
+                        apiKeys={[]}
+                        layout="grid"
+                        onAdd={() => setAddDialog(provider)}
+                        onCheck={handleCheckStatus}
+                        onDelete={handleDelete}
+                        onHelp={() => setHelpDrawer(provider)}
+                      />
+                    ))}
+                </div>
               </div>
- <div className="flex flex-col bg-surface-container-low rounded-[28px] border border-outline-variant/15 overflow-hidden shadow-none">
- {[...providers]
- .filter(p => !keys.some(k => k.provider_id === p.id))
- .sort((a, b) => {
- const aFree = a.pricing === 'Free Tier';
- const bFree = b.pricing === 'Free Tier';
- if (aFree && !bFree) return -1;
- if (!aFree && bFree) return 1;
- return 0;
- }).map((provider, idx, arr) => {
- const providerKeys = keys.filter(k => k.provider_id === provider.id);
- return (
- <div key={provider.id} className={idx !== arr.length - 1 ? "border-b border-outline-variant/15" : ""}>
- <ProviderCard 
- provider={provider} 
- apiKeys={providerKeys} 
- onAdd={() => setAddDialog(provider)}
- onCheck={handleCheckStatus}
- onDelete={handleDelete}
- onHelp={() => setHelpDrawer(provider)}
- />
- </div>
- );
- })}
- </div>
- </div>
- </div>
+            )}
+          </div>
  </div>
  )}
 

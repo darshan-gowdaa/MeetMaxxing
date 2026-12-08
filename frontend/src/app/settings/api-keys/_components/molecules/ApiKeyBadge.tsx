@@ -10,6 +10,7 @@ import {
   RiErrorWarningLine,
   RiTimeLine,
 } from "@remixicon/react";
+import { M3eIconButton } from "@m3e/react/icon-button";
 import { ApiKey } from "../../types";
 import { formatKeyStatusLabel, toUserError } from "@/lib/errors";
 
@@ -151,26 +152,25 @@ export function ApiKeyBadge({
           </span>
         )}
 
-        <div className="flex items-center gap-0.5 border-l border-current/20 pl-1.5 ml-0.5 shrink-0">
-          <button
-            type="button"
+        <div className="flex items-center gap-0.5 border-l border-current/20 pl-1 ml-0.5 shrink-0">
+          <M3eIconButton
+            size="extra-small"
             onClick={() => onCheck(key.id)}
             disabled={key.status === "unchecked"}
             aria-label={`Check status of ${key.label || "API key"} ending ${key.last4}`}
-            className="w-7 h-7 flex items-center justify-center rounded-full hover:bg-surface-container-high dark:hover:bg-surface-container-highest transition-colors focus:outline-none disabled:opacity-45"
             title={key.status === "unchecked" ? "Checking connection..." : "Check status"}
           >
-            <RiRefreshLine className="w-4 h-4" aria-hidden="true" />
-          </button>
-          <button
-            type="button"
+            <RiRefreshLine className="w-3.5 h-3.5" aria-hidden="true" />
+          </M3eIconButton>
+          <M3eIconButton
+            size="extra-small"
             onClick={() => onDelete(key.id)}
             aria-label={`Delete ${key.label || "API key"} ending ${key.last4}`}
-            className="w-7 h-7 flex items-center justify-center rounded-full hover:bg-risk/20 text-risk transition-colors focus:outline-none"
             title="Delete"
+            className="text-risk"
           >
-            <RiDeleteBinLine className="w-4 h-4" aria-hidden="true" />
-          </button>
+            <RiDeleteBinLine className="w-3.5 h-3.5 text-risk" aria-hidden="true" />
+          </M3eIconButton>
         </div>
       </div>
 

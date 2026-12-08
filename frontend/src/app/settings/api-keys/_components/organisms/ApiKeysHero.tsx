@@ -1,8 +1,11 @@
+"use client";
+
 import { RiAddLine } from "@remixicon/react";
+import { M3eButton } from "@m3e/react/button";
 
 export function ApiKeysHero({ onAdd }: { onAdd: () => void }) {
   return (
-    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 min-h-[72px]">
       <div className="flex flex-col gap-1.5">
         <h1 className="text-[28px] sm:text-3xl font-black text-text tracking-tight">
           API Keys
@@ -12,14 +15,14 @@ export function ApiKeysHero({ onAdd }: { onAdd: () => void }) {
         </p>
       </div>
 
-      <button
-        type="button"
+      <M3eButton
+        variant="filled"
         onClick={onAdd}
-        className="rounded-full px-4 py-2.5 bg-primary text-on-primary hover:bg-primary/90 font-semibold text-xs sm:text-[13px] inline-flex items-center justify-center gap-2 shadow-xs transition-all active:scale-[0.97] shrink-0 cursor-pointer"
+        className="shrink-0 h-10 min-w-[116px]"
       >
-        <RiAddLine className="w-4 h-4 text-on-primary" />
-        <span>Add Key</span>
-      </button>
+        <RiAddLine slot="icon" className="w-4 h-4" aria-hidden="true" />
+        Add Key
+      </M3eButton>
     </div>
   );
 }

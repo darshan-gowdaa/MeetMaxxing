@@ -7,6 +7,7 @@ export interface Md3LoadingIndicatorProps {
   size?: "xs" | "sm" | "md" | "lg";
   variant?: "uncontained" | "contained";
   className?: string;
+  slot?: string;
 }
 
 /**
@@ -18,6 +19,7 @@ export function Md3LoadingIndicator({
   size = "md",
   variant = "uncontained",
   className = "",
+  slot,
 }: Md3LoadingIndicatorProps) {
   const [mounted, setMounted] = useState(false);
 
@@ -39,6 +41,7 @@ export function Md3LoadingIndicator({
       <div
         role="status"
         aria-label="Loading"
+        slot={slot}
         className={`inline-flex items-center justify-center shrink-0 ${className}`}
         style={{ width: px, height: px }}
       />
@@ -49,6 +52,7 @@ export function Md3LoadingIndicator({
     <div
       role="status"
       aria-label="Loading"
+      slot={slot}
       className={`inline-flex items-center justify-center shrink-0 ${className}`}
       style={{
         width: px,
