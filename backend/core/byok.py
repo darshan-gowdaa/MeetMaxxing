@@ -1,226 +1,441 @@
+"""BYOK encryption, credential resolution, and OOP provider dispatch strategies."""
+
+from abc import ABC, abstractmethod
 import asyncio
+from dataclasses import dataclass, field
 import hashlib
 import os
 import time
 from typing import Any
+
 from cachetools import TTLCache
-import httpx
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+import httpx
 from loguru import logger
 
 from .config import settings
 from .database import get_supabase_admin
 
-# Cache for resolved BYOK configs: user_id -> (timestamp, byok_dict)
 _BYOK_CACHE: TTLCache[str, tuple[float, dict[str, Any] | None]] = TTLCache(
     maxsize=1000, ttl=30.0
 )
 _CACHE_TTL_SECONDS = 30.0
 
+_PROVIDER_PREFIX_RULES: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = (
+    ("openrouter", ("openrouter/",), (":free",)),
+    ("groq", ("openai/gpt-oss", "qwen/"), ()),
+)
+_PROVIDER_CONTAINS_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("groq", ("allam", "llama")),
+    ("anthropic", ("claude",)),
+    ("google", ("gemini", "gemma-")),
+    ("openai", ("gpt", "o1", "o3", "o4")),
+    ("perplexity", ("sonar",)),
+    ("deepseek", ("deepseek",)),
+    ("mistral", ("mistral",)),
+)
 
-def _derive_fallback_kek() -> bytes:
-    """Derive a stable 256-bit KEK from persistent server secrets when KEK_SECRET is omitted."""
-    seed = (
-        settings.SUPABASE_SERVICE_ROLE_KEY
-        or settings.SUPABASE_JWT_SECRET
-        or settings.APP_SECRET_KEY
-    )
-    if seed and seed != "change-me-in-production":
-        return hashlib.sha256(f"meetmaxxing:kek:v1:{seed}".encode()).digest()
-    return b"0" * 32
+
+class KeyEnvelopeCrypto:
+    """AES-GCM envelope encryption/decryption for user API credentials."""
+
+    @staticmethod
+    def derive_fallback_kek() -> bytes:
+        seed = (
+            settings.SUPABASE_SERVICE_ROLE_KEY
+            or settings.SUPABASE_JWT_SECRET
+            or settings.APP_SECRET_KEY
+        )
+        if seed and seed != "change-me-in-production":
+            return hashlib.sha256(f"meetmaxxing:kek:v1:{seed}".encode()).digest()
+        return b"0" * 32
+
+    @classmethod
+    def get_kek(cls) -> bytes:
+        raw = (settings.KEK_SECRET or "").strip().strip('"').strip("'")
+        if raw and set(raw) != {"0"}:
+            try:
+                parsed = bytes.fromhex(raw)
+                if len(parsed) in (16, 24, 32):
+                    return parsed
+            except ValueError:
+                pass
+            return hashlib.sha256(raw.encode()).digest()
+        return cls.derive_fallback_kek()
+
+    @classmethod
+    def encrypt(cls, plaintext_key: str) -> dict:
+        dek = AESGCM.generate_key(bit_length=256)
+        iv = os.urandom(12)
+        ct_with_tag = AESGCM(dek).encrypt(iv, plaintext_key.encode(), None)
+
+        iv_kek = os.urandom(12)
+        wrapped_dek = AESGCM(cls.get_kek()).encrypt(iv_kek, dek, None)
+        return {
+            "key_ciphertext": ct_with_tag[:-16].hex(),
+            "iv": iv.hex(),
+            "auth_tag": ct_with_tag[-16:].hex(),
+            "wrapped_dek": (iv_kek + wrapped_dek).hex(),
+            "kms_key_id": "local_kek_v1",
+            "last4": plaintext_key[-4:] if len(plaintext_key) > 4 else plaintext_key,
+        }
+
+    @classmethod
+    def decrypt(cls, record: dict) -> str:
+        wrapped = bytes.fromhex(record["wrapped_dek"])
+        dek = AESGCM(cls.get_kek()).decrypt(wrapped[:12], wrapped[12:], None)
+        ct = bytes.fromhex(record["key_ciphertext"]) + bytes.fromhex(record["auth_tag"])
+        return AESGCM(dek).decrypt(bytes.fromhex(record["iv"]), ct, None).decode()
 
 
-def get_kek() -> bytes:
-    """Return 256-bit KEK from settings or deterministic persistent fallback."""
-    raw = (settings.KEK_SECRET or "").strip().strip('"').strip("'")
-    if raw and set(raw) != {"0"}:
+class ByokResolver:
+    """Resolves user model preference + decrypted credential using ordered selection priority."""
+
+    @staticmethod
+    def infer_provider(model_id: str) -> str:
+        m = model_id.lower().strip()
+        for provider, prefixes, suffixes in _PROVIDER_PREFIX_RULES:
+            if (prefixes and m.startswith(prefixes)) or (
+                suffixes and m.endswith(suffixes)
+            ):
+                return provider
+        for provider, needles in _PROVIDER_CONTAINS_RULES:
+            if any(
+                m.startswith(n) if n in {"gemma-", "o1", "o3", "o4"} else n in m
+                for n in needles
+            ):
+                return provider
+        return ""
+
+    @staticmethod
+    def _pick_default(records: list[dict[str, Any]]) -> dict[str, Any] | None:
+        if not records:
+            return None
+        return next(
+            (k for k in records if k.get("is_default_for_provider")),
+            records[0],
+        )
+
+    @classmethod
+    def _select_credential(
+        cls,
+        keys: list[dict[str, Any]],
+        provider_id: str,
+        pref_credential_id: str | None,
+    ) -> tuple[dict[str, Any] | None, str]:
+        by_cred = (
+            next((k for k in keys if k.get("id") == pref_credential_id), None)
+            if pref_credential_id
+            else None
+        )
+        if by_cred and (not provider_id or by_cred.get("provider_id") == provider_id):
+            return by_cred, by_cred.get("provider_id", provider_id)
+
+        if provider_id:
+            match = cls._pick_default(
+                [k for k in keys if k.get("provider_id") == provider_id]
+            )
+            if match:
+                return match, provider_id
+
+        openrouter = cls._pick_default(
+            [k for k in keys if k.get("provider_id") == "openrouter"]
+        )
+        if openrouter:
+            return openrouter, "openrouter"
+
+        if by_cred:
+            return by_cred, by_cred.get("provider_id", "")
+
+        if len(keys) == 1:
+            return keys[0], keys[0].get("provider_id", "")
+
+        return None, provider_id
+
+    @classmethod
+    async def resolve(cls, user_id: str | None) -> dict[str, Any] | None:
+        if not user_id:
+            return None
+
+        now = time.time()
+        if user_id in _BYOK_CACHE:
+            ts, cached_val = _BYOK_CACHE[user_id]
+            if now - ts < _CACHE_TTL_SECONDS:
+                return cached_val
+
         try:
-            parsed = bytes.fromhex(raw)
-            if len(parsed) in (16, 24, 32):
-                return parsed
-        except ValueError:
-            pass
-        return hashlib.sha256(raw.encode()).digest()
-    return _derive_fallback_kek()
+            supabase = get_supabase_admin()
+            pref_res = await asyncio.to_thread(
+                lambda: (
+                    supabase.table("user_model_preferences")
+                    .select("*")
+                    .eq("user_id", user_id)
+                    .eq("feature_scope", "default_chat")
+                    .execute()
+                )
+            )
+            prefs = pref_res.data[0] if pref_res.data else None
+            if not prefs or prefs.get("mode") != "manual":
+                _BYOK_CACHE[user_id] = (now, None)
+                return None
+
+            chosen_model = (prefs.get("model_id") or "").strip()
+            pref_cred_id = prefs.get("provider_credential_id")
+            inferred = cls.infer_provider(chosen_model)
+
+            keys_res = await asyncio.to_thread(
+                lambda: (
+                    supabase.table("user_api_keys")
+                    .select("*")
+                    .eq("user_id", user_id)
+                    .neq("status", "invalid")
+                    .execute()
+                )
+            )
+            keys = keys_res.data or []
+            target, resolved_provider = cls._select_credential(
+                keys, inferred, pref_cred_id
+            )
+            if not target:
+                _BYOK_CACHE[user_id] = (now, None)
+                return None
+
+            resolved = {
+                "provider": resolved_provider or target.get("provider_id", "custom"),
+                "model": chosen_model,
+                "api_key": decrypt_key(target),
+            }
+            _BYOK_CACHE[user_id] = (now, resolved)
+            return resolved
+        except Exception as e:
+            logger.warning("[BYOK] Failed to resolve user key: {}", e)
+            _BYOK_CACHE[user_id] = (now, None)
+            return None
 
 
-def encrypt_key(plaintext_key: str) -> dict:
-    # aes-gcm encryption for api keys
-    dek = AESGCM.generate_key(bit_length=256)
-    aesgcm_dek = AESGCM(dek)
-    iv = os.urandom(12)
-    ct_with_tag = aesgcm_dek.encrypt(iv, plaintext_key.encode(), None)
+class ByokClientStrategy(ABC):
+    """Strategy interface for invoking a user's external LLM credential."""
 
-    kek = get_kek()
-    aesgcm_kek = AESGCM(kek)
-    iv_kek = os.urandom(12)
-    wrapped_dek_with_tag = aesgcm_kek.encrypt(iv_kek, dek, None)
-
-    return {
-        "key_ciphertext": ct_with_tag[:-16].hex(),
-        "iv": iv.hex(),
-        "auth_tag": ct_with_tag[-16:].hex(),
-        "wrapped_dek": (iv_kek + wrapped_dek_with_tag).hex(),
-        "kms_key_id": "local_kek_v1",
-        "last4": plaintext_key[-4:] if len(plaintext_key) > 4 else plaintext_key,
-    }
+    @abstractmethod
+    async def generate(
+        self,
+        http_client: httpx.AsyncClient,
+        model: str,
+        api_key: str,
+        prompt: str,
+        system_instruction: str,
+        temperature: float,
+        max_tokens: int,
+        response_format_json: bool,
+    ) -> str | None:
+        """Invoke provider API and return trimmed text or None."""
 
 
-def decrypt_key(record: dict) -> str:
-    # aes-gcm decryption for saved api keys
-    kek = get_kek()
-    aesgcm_kek = AESGCM(kek)
-    wrapped_dek_full = bytes.fromhex(record["wrapped_dek"])
-    dek = aesgcm_kek.decrypt(wrapped_dek_full[:12], wrapped_dek_full[12:], None)
+@dataclass(frozen=True)
+class OpenAICompatByokClient(ByokClientStrategy):
+    """Unified strategy for OpenAI-compatible BYOK endpoints."""
 
-    aesgcm_dek = AESGCM(dek)
-    return aesgcm_dek.decrypt(
-        bytes.fromhex(record["iv"]),
-        bytes.fromhex(record["key_ciphertext"]) + bytes.fromhex(record["auth_tag"]),
-        None,
-    ).decode()
+    url: str
+    default_model: str
+    provider_tag: str
+    timeout: float = 10.0
+    supports_json_mode: bool = True
+    strip_openrouter_prefix: bool = False
+    extra_headers: dict[str, str] = field(default_factory=dict)
+
+    async def generate(
+        self,
+        http_client: httpx.AsyncClient,
+        model: str,
+        api_key: str,
+        prompt: str,
+        system_instruction: str,
+        temperature: float,
+        max_tokens: int,
+        response_format_json: bool,
+    ) -> str | None:
+        from .llm_fallback import _build_messages, _call_openai_compat
+
+        selected_model = model or self.default_model
+        if self.strip_openrouter_prefix:
+            if selected_model.startswith("openrouter/"):
+                selected_model = selected_model.replace("openrouter/", "")
+            if selected_model in {"auto", ""}:
+                selected_model = self.default_model
+
+        return await _call_openai_compat(
+            http_client=http_client,
+            url=self.url,
+            key=api_key,
+            model=selected_model,
+            messages=_build_messages(system_instruction, prompt),
+            temperature=temperature,
+            max_tokens=max_tokens,
+            response_format_json=response_format_json and self.supports_json_mode,
+            extra_headers=self.extra_headers or None,
+            provider=self.provider_tag,
+            timeout=self.timeout,
+        )
+
+
+class AnthropicByokClient(ByokClientStrategy):
+    """Strategy for Anthropic Messages API."""
+
+    async def generate(
+        self,
+        http_client: httpx.AsyncClient,
+        model: str,
+        api_key: str,
+        prompt: str,
+        system_instruction: str,
+        temperature: float,
+        max_tokens: int,
+        response_format_json: bool,
+    ) -> str | None:
+        payload: dict[str, Any] = {
+            "model": model or "claude-3-5-sonnet-latest",
+            "max_tokens": max_tokens,
+            "temperature": temperature,
+            "messages": [{"role": "user", "content": prompt}],
+        }
+        if system_instruction:
+            payload["system"] = system_instruction
+
+        res = await http_client.post(
+            "https://api.anthropic.com/v1/messages",
+            headers={
+                "x-api-key": api_key.strip(),
+                "anthropic-version": "2023-06-01",
+                "Content-Type": "application/json",
+            },
+            json=payload,
+            timeout=12.0,
+        )
+        if res.status_code == 200:
+            content = res.json().get("content", [])
+            if content and isinstance(content, list):
+                return content[0].get("text", "").strip()
+        logger.warning(
+            "[BYOK Anthropic] status {}: {}", res.status_code, res.text[:120]
+        )
+        return None
+
+
+class GoogleByokClient(ByokClientStrategy):
+    """Strategy for Google Gemini SDK with REST fallback."""
+
+    async def generate(
+        self,
+        http_client: httpx.AsyncClient,
+        model: str,
+        api_key: str,
+        prompt: str,
+        system_instruction: str,
+        temperature: float,
+        max_tokens: int,
+        response_format_json: bool,
+    ) -> str | None:
+        selected_model = model or "gemini-2.5-flash"
+        try:
+            from google import genai
+            from google.genai import types as genai_types
+
+            client = genai.Client(api_key=api_key.strip())
+            cfg: dict[str, Any] = {
+                "temperature": temperature,
+                "max_output_tokens": max_tokens,
+            }
+            if system_instruction:
+                cfg["system_instruction"] = system_instruction
+            if response_format_json:
+                cfg["response_mime_type"] = "application/json"
+            loop = asyncio.get_running_loop()
+            resp = await loop.run_in_executor(
+                None,
+                lambda: client.models.generate_content(
+                    model=selected_model,
+                    contents=prompt,
+                    config=genai_types.GenerateContentConfig(**cfg),
+                ),
+            )
+            if resp and resp.text:
+                return resp.text.strip()
+        except Exception as ge:
+            logger.warning("[BYOK Gemini SDK] failed: {}, trying rest", ge)
+            rest_url = (
+                f"https://generativelanguage.googleapis.com/v1beta/models/"
+                f"{selected_model}:generateContent?key={api_key.strip()}"
+            )
+            r_res = await http_client.post(
+                rest_url,
+                json={"contents": [{"parts": [{"text": prompt}]}]},
+                timeout=10.0,
+            )
+            if r_res.status_code == 200:
+                candidates = r_res.json().get("candidates", [])
+                if candidates:
+                    parts = candidates[0].get("content", {}).get("parts", [])
+                    if parts:
+                        return parts[0].get("text", "").strip()
+        return None
+
+
+BYOK_CLIENTS: dict[str, ByokClientStrategy] = {
+    "openai": OpenAICompatByokClient(
+        url="https://api.openai.com/v1/chat/completions",
+        default_model="gpt-4o",
+        provider_tag="openai-byok",
+        timeout=12.0,
+    ),
+    "groq": OpenAICompatByokClient(
+        url="https://api.groq.com/openai/v1/chat/completions",
+        default_model="llama-3.1-70b-versatile",
+        provider_tag="groq-byok",
+    ),
+    "openrouter": OpenAICompatByokClient(
+        url="https://openrouter.ai/api/v1/chat/completions",
+        default_model="openai/gpt-4o-mini",
+        provider_tag="openrouter-byok",
+        strip_openrouter_prefix=True,
+        extra_headers={
+            "HTTP-Referer": "https://meetmaxxing.vercel.app",
+            "X-Title": "MeetMaxxing",
+        },
+    ),
+    "deepseek": OpenAICompatByokClient(
+        url="https://api.deepseek.com/chat/completions",
+        default_model="deepseek-chat",
+        provider_tag="deepseek-byok",
+        timeout=12.0,
+    ),
+    "mistral": OpenAICompatByokClient(
+        url="https://api.mistral.ai/v1/chat/completions",
+        default_model="mistral-large-latest",
+        provider_tag="mistral-byok",
+    ),
+    "perplexity": OpenAICompatByokClient(
+        url="https://api.perplexity.ai/chat/completions",
+        default_model="sonar",
+        provider_tag="perplexity-byok",
+        supports_json_mode=False,
+    ),
+    "anthropic": AnthropicByokClient(),
+    "google": GoogleByokClient(),
+}
+
+
+# ─── Backwards-Compatible Module Facades ──────────────────────────────────────
+_derive_fallback_kek = KeyEnvelopeCrypto.derive_fallback_kek
+get_kek = KeyEnvelopeCrypto.get_kek
+encrypt_key = KeyEnvelopeCrypto.encrypt
+decrypt_key = KeyEnvelopeCrypto.decrypt
+_infer_provider_from_model = ByokResolver.infer_provider
+resolve_user_byok = ByokResolver.resolve
 
 
 def invalidate_user_byok_cache(user_id: str) -> None:
-    # purge cached byok status when settings change
+    """Purge cached BYOK status when settings change."""
     _BYOK_CACHE.pop(user_id, None)
-
-
-def _infer_provider_from_model(model_id: str) -> str:
-    m = model_id.lower().strip()
-    if m.endswith(":free") or m.startswith("openrouter/"):
-        return "openrouter"
-    if m.startswith(("openai/gpt-oss", "qwen/")) or "allam" in m:
-        return "groq"
-    if "claude" in m:
-        return "anthropic"
-    if "gemini" in m or m.startswith("gemma-"):
-        return "google"
-    if "gpt" in m or m.startswith(("o1", "o3", "o4")):
-        return "openai"
-    if "llama" in m:
-        return "groq"
-    if "sonar" in m:
-        return "perplexity"
-    if "deepseek" in m:
-        return "deepseek"
-    if "mistral" in m:
-        return "mistral"
-    return ""
-
-
-async def resolve_user_byok(user_id: str | None) -> dict[str, Any] | None:
-    # reads user preference and resolves decrypted key if manual mode is on
-    if not user_id:
-        return None
-
-    now = time.time()
-    if user_id in _BYOK_CACHE:
-        ts, cached_val = _BYOK_CACHE[user_id]
-        if now - ts < _CACHE_TTL_SECONDS:
-            return cached_val
-
-    try:
-        supabase = get_supabase_admin()
-        # 1. Fetch user model preferences
-        pref_res = await asyncio.to_thread(
-            lambda: (
-                supabase.table("user_model_preferences")
-                .select("*")
-                .eq("user_id", user_id)
-                .eq("feature_scope", "default_chat")
-                .execute()
-            )
-        )
-
-        prefs = pref_res.data[0] if pref_res.data else None
-        if not prefs or prefs.get("mode") != "manual":
-            # Mode is "smart" (app default) or unconfigured
-            _BYOK_CACHE[user_id] = (now, None)
-            return None
-
-        chosen_model = (prefs.get("model_id") or "").strip()
-        pref_credential_id = prefs.get("provider_credential_id")
-        provider_id = _infer_provider_from_model(chosen_model)
-
-        # 2. Fetch available keys for this user
-        keys_res = await asyncio.to_thread(
-            lambda: (
-                supabase.table("user_api_keys")
-                .select("*")
-                .eq("user_id", user_id)
-                .neq("status", "invalid")
-                .execute()
-            )
-        )
-        keys = keys_res.data or []
-        if not keys:
-            _BYOK_CACHE[user_id] = (now, None)
-            return None
-
-        target_key_record = None
-
-        # Preference 1: Specific credential selected by user in preferences
-        if pref_credential_id:
-            matching_cred = next(
-                (k for k in keys if k.get("id") == pref_credential_id), None
-            )
-            if matching_cred:
-                if not provider_id or matching_cred.get("provider_id") == provider_id:
-                    target_key_record = matching_cred
-                    provider_id = matching_cred.get("provider_id", provider_id)
-
-        # Preference 2: Keys matching inferred provider, respecting is_default_for_provider
-        if not target_key_record and provider_id:
-            provider_keys = [k for k in keys if k.get("provider_id") == provider_id]
-            if provider_keys:
-                target_key_record = next(
-                    (k for k in provider_keys if k.get("is_default_for_provider")),
-                    provider_keys[0],
-                )
-
-        # Preference 3: Fallback to OpenRouter key if present (respecting default)
-        if not target_key_record:
-            or_keys = [k for k in keys if k.get("provider_id") == "openrouter"]
-            if or_keys:
-                target_key_record = next(
-                    (k for k in or_keys if k.get("is_default_for_provider")),
-                    or_keys[0],
-                )
-                provider_id = "openrouter"
-
-        # Preference 4: If pref_credential_id pointed to valid key for another provider as fallback
-        if not target_key_record and pref_credential_id:
-            matching_cred = next(
-                (k for k in keys if k.get("id") == pref_credential_id), None
-            )
-            if matching_cred:
-                target_key_record = matching_cred
-                provider_id = matching_cred.get("provider_id", "")
-
-        # Preference 5: Fallback to any single valid key if user only has 1
-        if not target_key_record and len(keys) == 1:
-            target_key_record = keys[0]
-            provider_id = target_key_record.get("provider_id", "")
-
-        if not target_key_record:
-            _BYOK_CACHE[user_id] = (now, None)
-            return None
-
-        # 3. Decrypt key
-        plaintext_key = decrypt_key(target_key_record)
-        resolved = {
-            "provider": provider_id or target_key_record.get("provider_id", "custom"),
-            "model": chosen_model,
-            "api_key": plaintext_key,
-        }
-        _BYOK_CACHE[user_id] = (now, resolved)
-        return resolved
-
-    except Exception as e:
-        logger.warning("[BYOK] Failed to resolve user key: {}", e)
-        _BYOK_CACHE[user_id] = (now, None)
-        return None
 
 
 async def call_byok_provider(
@@ -234,192 +449,21 @@ async def call_byok_provider(
     max_tokens: int = 600,
     response_format_json: bool = False,
 ) -> str | None:
-    # calls third-party llm provider directly with user key
-    from .llm_fallback import _call_openai_compat, _build_messages
-
-    p = provider.lower()
-    messages = _build_messages(system_instruction, prompt)
-
+    """Dispatch BYOK LLM call via the registered strategy for `provider`."""
+    strategy = BYOK_CLIENTS.get((provider or "").lower())
+    if not strategy:
+        return None
     try:
-        # OpenAI
-        if p == "openai":
-            m = model or "gpt-4o"
-            return await _call_openai_compat(
-                http_client=http_client,
-                url="https://api.openai.com/v1/chat/completions",
-                key=api_key,
-                model=m,
-                messages=messages,
-                temperature=temperature,
-                max_tokens=max_tokens,
-                response_format_json=response_format_json,
-                provider="openai-byok",
-                timeout=12.0,
-            )
-
-        # Groq
-        if p == "groq":
-            m = model or "llama-3.1-70b-versatile"
-            return await _call_openai_compat(
-                http_client=http_client,
-                url="https://api.groq.com/openai/v1/chat/completions",
-                key=api_key,
-                model=m,
-                messages=messages,
-                temperature=temperature,
-                max_tokens=max_tokens,
-                response_format_json=response_format_json,
-                provider="groq-byok",
-                timeout=10.0,
-            )
-
-        # OpenRouter
-        if p == "openrouter":
-            m = model or "openai/gpt-4o-mini"
-            if m.startswith("openrouter/"):
-                m = m.replace("openrouter/", "")
-            if m in ["auto", ""]:
-                m = "openai/gpt-4o-mini"
-            return await _call_openai_compat(
-                http_client=http_client,
-                url="https://openrouter.ai/api/v1/chat/completions",
-                key=api_key,
-                model=m,
-                messages=messages,
-                temperature=temperature,
-                max_tokens=max_tokens,
-                response_format_json=response_format_json,
-                extra_headers={
-                    "HTTP-Referer": "https://meetmaxxing.vercel.app",
-                    "X-Title": "MeetMaxxing",
-                },
-                provider="openrouter-byok",
-                timeout=10.0,
-            )
-
-        # DeepSeek
-        if p == "deepseek":
-            m = model or "deepseek-chat"
-            return await _call_openai_compat(
-                http_client=http_client,
-                url="https://api.deepseek.com/chat/completions",
-                key=api_key,
-                model=m,
-                messages=messages,
-                temperature=temperature,
-                max_tokens=max_tokens,
-                response_format_json=response_format_json,
-                provider="deepseek-byok",
-                timeout=12.0,
-            )
-
-        # Mistral
-        if p == "mistral":
-            m = model or "mistral-large-latest"
-            return await _call_openai_compat(
-                http_client=http_client,
-                url="https://api.mistral.ai/v1/chat/completions",
-                key=api_key,
-                model=m,
-                messages=messages,
-                temperature=temperature,
-                max_tokens=max_tokens,
-                response_format_json=response_format_json,
-                provider="mistral-byok",
-                timeout=10.0,
-            )
-
-        # Perplexity
-        if p == "perplexity":
-            m = model or "sonar"
-            return await _call_openai_compat(
-                http_client=http_client,
-                url="https://api.perplexity.ai/chat/completions",
-                key=api_key,
-                model=m,
-                messages=messages,
-                temperature=temperature,
-                max_tokens=max_tokens,
-                response_format_json=False,
-                provider="perplexity-byok",
-                timeout=10.0,
-            )
-
-        # Anthropic Claude
-        if p == "anthropic":
-            m = model or "claude-3-5-sonnet-latest"
-            payload: dict[str, Any] = {
-                "model": m,
-                "max_tokens": max_tokens,
-                "temperature": temperature,
-                "messages": [{"role": "user", "content": prompt}],
-            }
-            if system_instruction:
-                payload["system"] = system_instruction
-
-            headers = {
-                "x-api-key": api_key.strip(),
-                "anthropic-version": "2023-06-01",
-                "Content-Type": "application/json",
-            }
-            res = await http_client.post(
-                "https://api.anthropic.com/v1/messages",
-                headers=headers,
-                json=payload,
-                timeout=12.0,
-            )
-            if res.status_code == 200:
-                data = res.json()
-                content = data.get("content", [])
-                if content and isinstance(content, list):
-                    return content[0].get("text", "").strip()
-            logger.warning(
-                "[BYOK Anthropic] status {}: {}", res.status_code, res.text[:120]
-            )
-            return None
-
-        # Google Gemini
-        if p == "google":
-            m = model or "gemini-2.5-flash"
-            try:
-                from google import genai
-                from google.genai import types as genai_types
-
-                client = genai.Client(api_key=api_key.strip())
-                cfg: dict[str, Any] = {
-                    "temperature": temperature,
-                    "max_output_tokens": max_tokens,
-                }
-                if system_instruction:
-                    cfg["system_instruction"] = system_instruction
-                if response_format_json:
-                    cfg["response_mime_type"] = "application/json"
-                loop = asyncio.get_running_loop()
-                resp = await loop.run_in_executor(
-                    None,
-                    lambda: client.models.generate_content(
-                        model=m,
-                        contents=prompt,
-                        config=genai_types.GenerateContentConfig(**cfg),
-                    ),
-                )
-                if resp and resp.text:
-                    return resp.text.strip()
-            except Exception as ge:
-                logger.warning("[BYOK Gemini SDK] failed: {}, trying rest", ge)
-                # Fallback to direct REST endpoint
-                rest_url = f"https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent?key={api_key.strip()}"
-                r_body = {"contents": [{"parts": [{"text": prompt}]}]}
-                r_res = await http_client.post(rest_url, json=r_body, timeout=10.0)
-                if r_res.status_code == 200:
-                    candidates = r_res.json().get("candidates", [])
-                    if candidates:
-                        parts = candidates[0].get("content", {}).get("parts", [])
-                        if parts:
-                            return parts[0].get("text", "").strip()
-            return None
-
+        return await strategy.generate(
+            http_client=http_client,
+            model=model,
+            api_key=api_key,
+            prompt=prompt,
+            system_instruction=system_instruction,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            response_format_json=response_format_json,
+        )
     except Exception as e:
         logger.warning("[BYOK] Failed to call provider {}: {}", provider, e)
-
-    return None
+        return None

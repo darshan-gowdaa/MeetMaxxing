@@ -2,7 +2,8 @@
 Provider adapters, model caching, and HTTP error normalization for BYOK API Keys.
 """
 
-from datetime import UTC, datetime
+import json
+import re
 import time
 from typing import Any
 import httpx
@@ -35,6 +36,29 @@ class ValidationResult(tuple):
     @property
     def valid(self) -> bool:
         return self.status == "valid"
+
+
+def _extract_error_message(body_text: str) -> tuple[str, str]:
+    """Parse structured provider JSON error cleanly without raw JSON slices."""
+    raw = (body_text or "").strip()
+    if not raw:
+        return ("", "")
+    try:
+        parsed = json.loads(raw)
+        if isinstance(parsed, dict):
+            err = parsed.get("error")
+            if isinstance(err, dict):
+                status = str(err.get("status") or err.get("code") or "")
+                msg = str(err.get("message") or "").strip()
+                return (msg, status)
+            msg = str(parsed.get("message") or parsed.get("detail") or "").strip()
+            status = str(parsed.get("status") or parsed.get("code") or "")
+            if msg:
+                return (msg, status)
+    except Exception:
+        pass
+    collapsed = re.sub(r"\s+", " ", raw)
+    return (collapsed[:180], "")
 
 
 def _normalize_http_response(status_code: int, body_text: str) -> tuple[str, str, str]:
@@ -75,18 +99,38 @@ def _normalize_http_response(status_code: int, body_text: str) -> tuple[str, str
             "provider_unavailable",
             "Provider service temporarily unavailable.",
         )
+    parsed_msg, parsed_status = _extract_error_message(body_text)
+    lowered = f"{parsed_msg} {parsed_status} {body_text}".lower()
+    if any(
+        marker in lowered
+        for marker in (
+            "user location is not supported",
+            "location is not supported for the api use",
+            "country, region, or territory not supported",
+        )
+    ):
+        return (
+            "unavailable",
+            "location_unsupported",
+            "Google Gemini API blocked the API server location (User location is not supported for the API use).",
+        )
     if status_code == 400:
-        lowered = body_text.lower()
-        if (
-            "api_key_invalid" in lowered
-            or "key not valid" in lowered
-            or "invalid api key" in lowered
+        if any(
+            k in lowered
+            for k in (
+                "api_key_invalid",
+                "key not valid",
+                "invalid api key",
+                "incorrect api key",
+                "invalid_api_key",
+            )
         ):
             return ("invalid", "invalid_key", "Invalid API key.")
+        clean_detail = parsed_msg or "Bad request rejected by provider."
         return (
             "invalid",
             "provider_error_400",
-            f"Provider error 400: {body_text[:120]}",
+            f"Provider error 400: {clean_detail[:180]}",
         )
     return ("invalid", f"provider_error_{status_code}", f"Provider error {status_code}")
 
@@ -221,27 +265,99 @@ class ProviderAdapter:
 
 
 class HttpProviderAdapter(ProviderAdapter):
+    """Template-method HTTP adapter shared across REST-based BYOK providers."""
+
     check_url: str = ""
     models_url: str = ""
     auth_header: str = "Bearer {}"
+    validation_method: str = "GET"
+    models_list_key: str = "data"
+
+    def _request_headers(self, key: str) -> dict[str, str]:
+        return (
+            {"Authorization": self.auth_header.format(key)} if self.auth_header else {}
+        )
+
+    def _request_url(self, base_url: str, key: str) -> str:
+        return base_url
+
+    def _validation_json(self) -> dict[str, Any] | None:
+        return None
+
+    def _parse_model_item(self, item: Any) -> dict[str, Any] | None:
+        mid = item.get("id") if isinstance(item, dict) else str(item)
+        if not mid or not is_chat_model(mid, item if isinstance(item, dict) else None):
+            return None
+        disp = (
+            item.get("display_name") or item.get("name")
+            if isinstance(item, dict)
+            else None
+        )
+        model_entry: dict[str, Any] = {
+            "id": mid,
+            "name": format_model_name(mid, disp),
+        }
+        cw = (
+            item.get("context_window") or item.get("context_length")
+            if isinstance(item, dict)
+            else None
+        )
+        if cw:
+            model_entry["context_window"] = int(cw)
+        return model_entry
+
+    async def _send_request(
+        self,
+        url: str,
+        headers: dict[str, str],
+        *,
+        method: str = "GET",
+        json_body: dict[str, Any] | None = None,
+        timeout: float = 5.0,
+        force_ipv4: bool = False,
+    ) -> httpx.Response:
+        client_kwargs: dict[str, Any] = {"timeout": timeout}
+        if force_ipv4:
+            client_kwargs["transport"] = httpx.AsyncHTTPTransport(
+                local_address="0.0.0.0"
+            )
+        async with httpx.AsyncClient(**client_kwargs) as client:
+            if method == "POST":
+                return await client.post(url, headers=headers, json=json_body)
+            return await client.get(url, headers=headers)
 
     async def validate(self, key: str) -> ValidationResult:
         t0 = time.perf_counter()
+        url = self._request_url(self.check_url, key)
+        headers = self._request_headers(key)
         try:
-            async with httpx.AsyncClient(timeout=5.0) as client:
-                headers = (
-                    {"Authorization": self.auth_header.format(key)}
-                    if self.auth_header
-                    else {}
-                )
-                r = await client.get(self.check_url, headers=headers)
-                latency_ms = round((time.perf_counter() - t0) * 1000)
-                status, err_code, err_msg = _normalize_http_response(
-                    r.status_code, r.text
-                )
-                return ValidationResult(
-                    status, err_msg, error_code=err_code, latency_ms=latency_ms
-                )
+            r = await self._send_request(
+                url,
+                headers,
+                method=self.validation_method,
+                json_body=self._validation_json(),
+                timeout=5.0,
+            )
+            status, err_code, err_msg = _normalize_http_response(r.status_code, r.text)
+            if err_code == "location_unsupported":
+                try:
+                    r_v4 = await self._send_request(
+                        url,
+                        headers,
+                        method=self.validation_method,
+                        json_body=self._validation_json(),
+                        timeout=5.0,
+                        force_ipv4=True,
+                    )
+                    s4, c4, m4 = _normalize_http_response(r_v4.status_code, r_v4.text)
+                    if c4 != "location_unsupported":
+                        status, err_code, err_msg = s4, c4, m4
+                except OSError:
+                    pass
+            latency_ms = round((time.perf_counter() - t0) * 1000)
+            return ValidationResult(
+                status, err_msg, error_code=err_code, latency_ms=latency_ms
+            )
         except Exception as e:
             latency_ms = round((time.perf_counter() - t0) * 1000)
             status, err_code, err_msg = _normalize_exception(e)
@@ -250,40 +366,25 @@ class HttpProviderAdapter(ProviderAdapter):
             )
 
     async def fetch_models(self, key: str) -> list[dict]:
-        url = self.models_url or self.check_url
-        if not url:
+        base_url = self.models_url or self.check_url
+        if not base_url:
             return []
-        headers = (
-            {"Authorization": self.auth_header.format(key)} if self.auth_header else {}
-        )
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            r = await client.get(url, headers=headers)
-            if r.status_code != 200:
-                raise RuntimeError(
-                    f"{self.name or self.id} models endpoint returned HTTP {r.status_code}"
-                )
-            data = r.json()
-            raw_list = data.get("data", []) if isinstance(data, dict) else []
-            models = []
-            for item in raw_list:
-                mid = item.get("id") if isinstance(item, dict) else str(item)
-                if not mid or not is_chat_model(
-                    mid, item if isinstance(item, dict) else None
-                ):
-                    continue
-                cw = None
-                if isinstance(item, dict):
-                    cw = item.get("context_window") or item.get("context_length")
-                m_dict: dict[str, Any] = {
-                    "id": mid,
-                    "name": format_model_name(
-                        mid, item.get("name") if isinstance(item, dict) else None
-                    ),
-                }
-                if cw:
-                    m_dict["context_window"] = int(cw)
-                models.append(m_dict)
-            return models
+        url = self._request_url(base_url, key)
+        headers = self._request_headers(key)
+        r = await self._send_request(url, headers, method="GET", timeout=10.0)
+        if r.status_code != 200:
+            _, _, err_msg = _normalize_http_response(r.status_code, r.text)
+            raise RuntimeError(
+                err_msg or f"{self.name or self.id} returned HTTP {r.status_code}"
+            )
+        data = r.json()
+        raw_list = data.get(self.models_list_key, []) if isinstance(data, dict) else []
+        models = []
+        for item in raw_list:
+            parsed = self._parse_model_item(item)
+            if parsed:
+                models.append(parsed)
+        return models
 
 
 class OpenAIAdapter(HttpProviderAdapter):
@@ -306,53 +407,8 @@ class AnthropicAdapter(HttpProviderAdapter):
     )
     check_url = "https://api.anthropic.com/v1/models"
 
-    async def validate(self, key: str) -> ValidationResult:
-        t0 = time.perf_counter()
-        try:
-            async with httpx.AsyncClient(timeout=5.0) as client:
-                r = await client.get(
-                    self.check_url,
-                    headers={"x-api-key": key, "anthropic-version": "2023-06-01"},
-                )
-                latency_ms = round((time.perf_counter() - t0) * 1000)
-                status, err_code, err_msg = _normalize_http_response(
-                    r.status_code, r.text
-                )
-                return ValidationResult(
-                    status, err_msg, error_code=err_code, latency_ms=latency_ms
-                )
-        except Exception as e:
-            latency_ms = round((time.perf_counter() - t0) * 1000)
-            status, err_code, err_msg = _normalize_exception(e)
-            return ValidationResult(
-                status, err_msg, error_code=err_code, latency_ms=latency_ms
-            )
-
-    async def fetch_models(self, key: str) -> list[dict]:
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            r = await client.get(
-                self.check_url,
-                headers={"x-api-key": key, "anthropic-version": "2023-06-01"},
-            )
-            if r.status_code != 200:
-                raise RuntimeError(
-                    f"Anthropic models endpoint returned HTTP {r.status_code}"
-                )
-            data = r.json()
-            raw_list = data.get("data", [])
-            models = []
-            for item in raw_list:
-                mid = item.get("id")
-                if not mid or not is_chat_model(mid, item):
-                    continue
-                disp = item.get("display_name") or item.get("name")
-                models.append(
-                    {
-                        "id": mid,
-                        "name": format_model_name(mid, disp),
-                    }
-                )
-            return models
+    def _request_headers(self, key: str) -> dict[str, str]:
+        return {"x-api-key": key, "anthropic-version": "2023-06-01"}
 
 
 class GoogleAdapter(HttpProviderAdapter):
@@ -363,54 +419,33 @@ class GoogleAdapter(HttpProviderAdapter):
         "^AIza.*",
     )
     check_url = "https://generativelanguage.googleapis.com/v1beta/models"
+    models_list_key = "models"
     pricing = "Free Tier"
 
-    async def validate(self, key: str) -> ValidationResult:
-        t0 = time.perf_counter()
-        try:
-            async with httpx.AsyncClient(timeout=5.0) as client:
-                r = await client.get(f"{self.check_url}?key={key}")
-                latency_ms = round((time.perf_counter() - t0) * 1000)
-                status, err_code, err_msg = _normalize_http_response(
-                    r.status_code, r.text
-                )
-                return ValidationResult(
-                    status, err_msg, error_code=err_code, latency_ms=latency_ms
-                )
-        except Exception as e:
-            latency_ms = round((time.perf_counter() - t0) * 1000)
-            status, err_code, err_msg = _normalize_exception(e)
-            return ValidationResult(
-                status, err_msg, error_code=err_code, latency_ms=latency_ms
-            )
+    def _request_headers(self, key: str) -> dict[str, str]:
+        return {}
 
-    async def fetch_models(self, key: str) -> list[dict]:
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            r = await client.get(f"{self.check_url}?key={key}")
-            if r.status_code != 200:
-                raise RuntimeError(
-                    f"Google Gemini models endpoint returned HTTP {r.status_code}"
-                )
-            data = r.json()
-            raw_list = data.get("models", [])
-            models = []
-            for item in raw_list:
-                name = item.get("name", "")
-                mid = (
-                    name.replace("models/", "") if name.startswith("models/") else name
-                )
-                if not mid or not is_chat_model(mid, item):
-                    continue
-                cw = item.get("inputTokenLimit")
-                disp = item.get("displayName")
-                m_dict: dict[str, Any] = {
-                    "id": mid,
-                    "name": format_model_name(mid, disp),
-                }
-                if cw:
-                    m_dict["context_window"] = int(cw)
-                models.append(m_dict)
-            return models
+    def _request_url(self, base_url: str, key: str) -> str:
+        return f"{base_url}?key={key}"
+
+    def _parse_model_item(self, item: Any) -> dict[str, Any] | None:
+        raw_name = item.get("name", "") if isinstance(item, dict) else str(item)
+        mid = (
+            raw_name.replace("models/", "")
+            if raw_name.startswith("models/")
+            else raw_name
+        )
+        if not mid or not is_chat_model(mid, item if isinstance(item, dict) else None):
+            return None
+        disp = item.get("displayName") if isinstance(item, dict) else None
+        model_entry: dict[str, Any] = {
+            "id": mid,
+            "name": format_model_name(mid, disp),
+        }
+        cw = item.get("inputTokenLimit") if isinstance(item, dict) else None
+        if cw:
+            model_entry["context_window"] = int(cw)
+        return model_entry
 
 
 class OpenRouterAdapter(HttpProviderAdapter):
@@ -424,33 +459,18 @@ class OpenRouterAdapter(HttpProviderAdapter):
     models_url = "https://openrouter.ai/api/v1/models"
     pricing = "Free Tier"
 
-    async def fetch_models(self, key: str) -> list[dict]:
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            r = await client.get(
-                self.models_url,
-                headers={"Authorization": f"Bearer {key}"},
-            )
-            if r.status_code != 200:
-                raise RuntimeError(
-                    f"OpenRouter models endpoint returned HTTP {r.status_code}"
-                )
-            data = r.json()
-            raw_list = data.get("data", [])
-            models = []
-            for item in raw_list:
-                mid = item.get("id")
-                if not mid or not is_chat_model(mid, item):
-                    continue
-                cw = item.get("context_length")
-                name = item.get("name")
-                m_dict: dict[str, Any] = {
-                    "id": mid,
-                    "name": name or format_model_name(mid),
-                }
-                if cw:
-                    m_dict["context_window"] = int(cw)
-                models.append(m_dict)
-            return models
+    def _parse_model_item(self, item: Any) -> dict[str, Any] | None:
+        mid = item.get("id") if isinstance(item, dict) else None
+        if not mid or not is_chat_model(mid, item):
+            return None
+        model_entry: dict[str, Any] = {
+            "id": mid,
+            "name": item.get("name") or format_model_name(mid),
+        }
+        cw = item.get("context_length")
+        if cw:
+            model_entry["context_window"] = int(cw)
+        return model_entry
 
 
 class GroqAdapter(HttpProviderAdapter):
@@ -465,64 +485,19 @@ class GroqAdapter(HttpProviderAdapter):
     pricing = "Free Tier"
 
 
-class PerplexityAdapter(ProviderAdapter):
+class PerplexityAdapter(HttpProviderAdapter):
     id, name, docs_url, pattern = (
         "perplexity",
         "Perplexity",
         "https://docs.perplexity.ai",
         "^pplx-.*",
     )
+    check_url = "https://api.perplexity.ai/chat/completions"
+    models_url = "https://api.perplexity.ai/models"
+    validation_method = "POST"
 
-    async def validate(self, key: str) -> ValidationResult:
-        t0 = time.perf_counter()
-        try:
-            async with httpx.AsyncClient(timeout=5.0) as client:
-                r = await client.post(
-                    "https://api.perplexity.ai/chat/completions",
-                    headers={"Authorization": f"Bearer {key}"},
-                    json={
-                        "model": "sonar",
-                        "messages": [{"role": "user", "content": "ping"}],
-                    },
-                )
-                latency_ms = round((time.perf_counter() - t0) * 1000)
-                status, err_code, err_msg = _normalize_http_response(
-                    r.status_code, r.text
-                )
-                return ValidationResult(
-                    status, err_msg, error_code=err_code, latency_ms=latency_ms
-                )
-        except Exception as e:
-            latency_ms = round((time.perf_counter() - t0) * 1000)
-            status, err_code, err_msg = _normalize_exception(e)
-            return ValidationResult(
-                status, err_msg, error_code=err_code, latency_ms=latency_ms
-            )
-
-    async def fetch_models(self, key: str) -> list[dict]:
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            r = await client.get(
-                "https://api.perplexity.ai/models",
-                headers={"Authorization": f"Bearer {key}"},
-            )
-            if r.status_code != 200:
-                raise RuntimeError(
-                    f"Perplexity models endpoint returned HTTP {r.status_code}"
-                )
-            data = r.json()
-            raw_list = data.get("data", [])
-            models = []
-            for item in raw_list:
-                mid = item.get("id")
-                if not mid or not is_chat_model(mid, item):
-                    continue
-                models.append(
-                    {
-                        "id": mid,
-                        "name": format_model_name(mid, item.get("name")),
-                    }
-                )
-            return models
+    def _validation_json(self) -> dict[str, Any] | None:
+        return {"model": "sonar", "messages": [{"role": "user", "content": "ping"}]}
 
 
 class MistralAdapter(HttpProviderAdapter):

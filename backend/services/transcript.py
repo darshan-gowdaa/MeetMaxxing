@@ -215,6 +215,16 @@ def _close_stale_active_meetings_sync(
     return still_active
 
 
+def _matches_meet_code(row: dict, clean_code: str) -> bool:
+    """Match by google_meet_link when present or fallback canonical 'Meet - <code>' title."""
+    if not clean_code:
+        return False
+    return (
+        row.get("google_meet_link") == clean_code
+        or row.get("title") == f"Meet - {clean_code}"
+    )
+
+
 async def get_active_meeting(
     org_id: str, user_id: str, meet_code: str = ""
 ) -> dict | None:
@@ -237,7 +247,7 @@ async def get_active_meeting(
     for row in active_rows:
         if user_id and row.get("user_id") and row.get("user_id") != user_id:
             continue
-        if clean_code and row.get("google_meet_link") != clean_code:
+        if clean_code and not _matches_meet_code(row, clean_code):
             continue
         return row
     return None
@@ -267,7 +277,7 @@ async def create_meeting_record(
             )
             for row in active_rows:
                 if (
-                    row.get("google_meet_link") == clean_code
+                    _matches_meet_code(row, clean_code)
                     and not row.get("end_at")
                     and (
                         not user_id

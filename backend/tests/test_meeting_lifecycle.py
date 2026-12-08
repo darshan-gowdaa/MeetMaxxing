@@ -599,3 +599,92 @@ async def test_get_active_meeting_beyond_20_org_rows(monkeypatch):
     )
     assert found is not None
     assert found["id"] == target_row["id"]
+
+
+class MissingColumnError(RuntimeError):
+    """Simulated PostgREST 42703 missing column error."""
+
+
+class MissingGoogleMeetLinkTable(LifecycleMockTable):
+    """Simulates production schema where `meetings.google_meet_link` column is absent."""
+
+    def select(self, *cols, count=None):
+        joined = ",".join(str(c) for c in cols)
+        if "google_meet_link" in joined:
+            raise MissingColumnError(
+                "{'message': 'column meetings.google_meet_link does not exist', 'code': '42703'}"
+            )
+        return super().select(*cols, count=count)
+
+    def eq(self, col: str, val):
+        if col == "google_meet_link":
+            self._raise_42703 = True
+        return super().eq(col, val)
+
+    def execute(self):
+        if getattr(self, "_raise_42703", False):
+            self._raise_42703 = False
+            self._filters.clear()
+            raise MissingColumnError(
+                "{'message': 'column meetings.google_meet_link does not exist', 'code': '42703'}"
+            )
+        return super().execute()
+
+
+class MissingColumnMockSupabase:
+    def __init__(self, store: dict):
+        self.store = store
+
+    def table(self, name: str):
+        return MissingGoogleMeetLinkTable(name, self.store)
+
+
+@pytest.mark.asyncio
+async def test_missing_google_meet_link_column_fallbacks(monkeypatch):
+    from backend.core import database
+    from backend.services import transcript
+
+    row = {
+        "id": "cccc1111-2222-3333-4444-555566667777",
+        "org_id": "org-live",
+        "user_id": "user-live",
+        "title": "Meet - fym-eawh-xru",
+        "status": "active",
+        "start_at": datetime.now(UTC).isoformat(),
+    }
+    store = {"meetings": [row]}
+    db = MissingColumnMockSupabase(store)
+    monkeypatch.setattr(database, "get_supabase_admin", lambda: db)
+    monkeypatch.setattr(transcript, "get_supabase_admin", lambda: db)
+    monkeypatch.setattr("backend.api.routes_dashboard.get_supabase_admin", lambda: db)
+
+    assert (
+        database.get_meeting_record(db, "fym-eawh-xru", org_id="org-live")["id"]
+        == row["id"]
+    )
+
+    active = await transcript.get_active_meeting(
+        org_id="org-live", user_id="user-live", meet_code="fym-eawh-xru"
+    )
+    assert active is not None and active["id"] == row["id"]
+
+    app.dependency_overrides[get_current_user] = lambda: {
+        "user_id": "user-live",
+        "id": "user-live",
+        "org_id": "org-live",
+        "email": "live@example.com",
+    }
+    try:
+        with TestClient(app) as client:
+            resp = client.get(
+                "/dashboard/meetings",
+                headers={"Origin": "https://meetmaxxing.vercel.app"},
+            )
+            assert resp.status_code == 200
+            assert resp.json()["meetings"][0]["id"] == row["id"]
+            assert (
+                resp.headers.get("access-control-allow-origin")
+                == "https://meetmaxxing.vercel.app"
+            )
+    finally:
+        app.dependency_overrides.pop(get_current_user, None)

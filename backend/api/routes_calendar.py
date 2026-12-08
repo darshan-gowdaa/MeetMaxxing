@@ -18,7 +18,6 @@ from ..services.calendar_service import (
     list_upcoming_events,
 )
 from ..services.calendar_sync import (
-    DEFAULT_CALENDAR_PREFERENCES,
     CalendarPreferencesRequest,
     build_add_url_response,
     disconnect_user_calendar,
@@ -30,6 +29,7 @@ from ..services.calendar_sync import (
     save_user_calendar_preferences,
     schedule_calendar_followup,
 )
+from .base import ScopedSupabaseRepo
 
 router = APIRouter(prefix="/calendar", tags=["calendar"])
 
@@ -138,20 +138,13 @@ async def get_upcoming_calendar_events(
     user: dict = Depends(get_current_user),
 ):
     """Fetch next upcoming calendar events for the connected user (filtered to Google Meet calls)."""
-    supabase = get_supabase_admin()
     try:
-        res = (
-            supabase.table("users")
-            .select("calendar_token")
-            .eq("id", user["user_id"])
-            .execute()
+        token = await ScopedSupabaseRepo(get_supabase_admin(), user).get_calendar_token(
+            required=False
         )
-        if not res.data or not res.data[0].get("calendar_token"):
+        if not token:
             return {"events": []}
-        calendar_token = res.data[0]["calendar_token"]
-        events = await list_upcoming_events(
-            calendar_token, max_results=25, only_meet=only_meet
-        )
+        events = await list_upcoming_events(token, max_results=25, only_meet=only_meet)
         return {"events": events}
     except Exception as e:
         logging.warning(f"Could not fetch upcoming calendar events: {e}")
@@ -162,18 +155,11 @@ async def get_upcoming_calendar_events(
 @router.post("/test-event")
 async def create_calendar_test_event(user: dict = Depends(get_current_user)):
     """Create a 15-minute test event with Google Meet link on user's primary calendar."""
-    supabase = get_supabase_admin()
-    res = (
-        supabase.table("users")
-        .select("calendar_token")
-        .eq("id", user["user_id"])
-        .execute()
+    token = await ScopedSupabaseRepo(get_supabase_admin(), user).get_calendar_token(
+        required=True
     )
-    if not res.data or not res.data[0].get("calendar_token"):
-        raise HTTPException(status_code=400, detail="Google Calendar is not connected")
-    calendar_token = res.data[0]["calendar_token"]
     try:
-        created = await create_test_event(calendar_token)
+        created = await create_test_event(token)
         return {
             "status": "created",
             "event_id": created.get("id"),

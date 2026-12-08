@@ -147,3 +147,36 @@ async def test_groq_discovers_enabled_models(monkeypatch):
     )
     assert text == "Groq OK"
     assert "openai/gpt-oss-20b" in provider
+
+
+def test_cors_headers_preserved_on_unhandled_500(monkeypatch):
+    monkeypatch.setattr(
+        "backend.api.routes_dashboard.get_supabase_admin",
+        lambda: (_ for _ in ()).throw(RuntimeError("Simulated Supabase failure")),
+    )
+    app.dependency_overrides[
+        __import__("backend.core.auth", fromlist=["get_current_user"]).get_current_user
+    ] = lambda: {
+        "user_id": "u-500",
+        "id": "u-500",
+        "org_id": "o-500",
+        "email": "e@x.com",
+    }
+    try:
+        with TestClient(app, raise_server_exceptions=False) as client:
+            resp = client.get(
+                "/dashboard/meetings",
+                headers={"Origin": "https://meetmaxxing.vercel.app"},
+            )
+            assert resp.status_code == 500
+            assert (
+                resp.headers.get("access-control-allow-origin")
+                == "https://meetmaxxing.vercel.app"
+            )
+    finally:
+        app.dependency_overrides.pop(
+            __import__(
+                "backend.core.auth", fromlist=["get_current_user"]
+            ).get_current_user,
+            None,
+        )

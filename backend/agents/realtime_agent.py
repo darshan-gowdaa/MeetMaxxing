@@ -1,26 +1,19 @@
-"""
-Realtime Agent — runs on a rolling timer during live meetings.
-
-Trigger: Every REALTIME_CADENCE_SECONDS while meeting is active
-Input:   Last N minutes of transcript (rolling window from Redis)
-Output:  {suggestions: [], risks: [], next_question: str}
-Model:   Gemini Flash (fast + cheap for frequent calls)
-Governed by Lyzr light guardrail
-"""
+"""Realtime Agent — rolling live-meeting assistance with adaptive cooldown cache."""
 
 import time
-from cachetools import TTLCache
+from typing import Any
+
 from loguru import logger
 
 from ..core.config import settings
 from ..core.redis_client import get_transcript_window
-from ..core.utils import parse_json_clean
+from .base import BaseAgent, CooldownResultCache
 
-# In-process state bounded by TTLCache (evicts stale meetings after 1 hour)
-_last_call_times: TTLCache[str, float] = TTLCache(maxsize=1000, ttl=3600)
-_last_results: TTLCache[str, dict] = TTLCache(maxsize=1000, ttl=3600)
-_last_chunk_counts: TTLCache[str, int] = TTLCache(maxsize=1000, ttl=3600)
-_consecutive_unchanged: TTLCache[str, int] = TTLCache(maxsize=1000, ttl=3600)
+_CACHE = CooldownResultCache(maxsize=1000, ttl=3600)
+_last_call_times = _CACHE.times
+_last_results = _CACHE.results
+_last_chunk_counts = _CACHE.counts
+_consecutive_unchanged = _CACHE.unchanged
 
 _SYSTEM_PROMPT = """You are MeetMaxxing, an AI meeting copilot giving LIVE assistance to the speaker in a meeting.
 
@@ -43,115 +36,27 @@ Respond ONLY in valid JSON matching this exact schema:
 }"""
 
 
-def _format_window(chunks: list[dict]) -> str:
-    """Format transcript chunks into readable text for the LLM."""
-    if not chunks:
-        return "No transcript yet."
-    lines = []
-    for chunk in chunks:
-        raw_ts = chunk.get("timestamp_ms")
+def _normalize_list(value: Any, fallback: list[str]) -> list[str]:
+    items = [value] if isinstance(value, str) else list(value or [])
+    cleaned = [str(item).strip() for item in items if item and str(item).strip()]
+    return cleaned or fallback
+
+
+class RealtimeAgent(BaseAgent):
+    name = "RealtimeAgent"
+    system_prompt = _SYSTEM_PROMPT
+    max_tokens = 600
+
+    async def _fetch_uploaded_overview(
+        self, org_id: str | None, meeting_id: str
+    ) -> str:
+        if not org_id:
+            return ""
         try:
-            ts = max(0, int(raw_ts if raw_ts is not None else 0))
-        except (TypeError, ValueError):
-            ts = 0
-        mins = ts // 60000
-        secs = (ts % 60000) // 1000
-        lines.append(
-            f"[{mins:02d}:{secs:02d}] {chunk.get('speaker') or 'Unknown'}: {chunk.get('text') or ''}"
-        )
-    return "\n".join(lines)
+            from ..memory.embeddings import embed_text
+            from ..memory.qdrant_client import search_memories
+            from ..memory.schemas import MemoryFilter, MemoryType
 
-
-async def run_realtime_agent(
-    meeting_id: str,
-    context: dict | None = None,
-    force: bool = False,
-    user_id: str | None = None,
-) -> dict:
-    """
-    Main entry point — fetch rolling window, call fallback pipeline, return suggestions.
-    context: optional dict with meeting title, attendees, agenda for richer suggestions.
-    """
-    user_id = user_id or (context or {}).get("user_id")
-    org_id = (context or {}).get("org_id") or None
-    cache_key = f"{org_id}:{meeting_id}" if org_id else meeting_id
-    raw_chunks = await get_transcript_window(
-        meeting_id,
-        last_n=settings.REALTIME_WINDOW_MINUTES * 20,
-        org_id=org_id,
-    )
-    # Prefer DOM caption chunks; if none, use audio-transcribed chunks as fallback
-    dom_chunks = [c for c in raw_chunks if c.get("source") != "audio"]
-    chunks = dom_chunks if dom_chunks else raw_chunks
-
-    # Fall back to DB transcript_data if Redis rolling window is empty
-    if not chunks:
-        try:
-            from ..core.database import get_meeting_record, get_supabase_admin
-
-            m_rec = get_meeting_record(get_supabase_admin(), meeting_id, org_id)
-            if m_rec and m_rec.get("transcript_data"):
-                chunks = list(m_rec.get("transcript_data") or [])
-        except Exception:
-            pass
-
-    chunks = chunks[-(settings.REALTIME_WINDOW_MINUTES * 10) :]
-
-    if not chunks:
-        return {
-            "meeting_id": meeting_id,
-            "suggestions": [
-                "Listening for spoken speech... Turn on Google Meet Captions (CC) or enable audio capture to begin real-time AI analysis."
-            ],
-            "risks": [],
-            "next_questions": [
-                "What is the main agenda or target outcome for today's call?",
-                "Are all required stakeholders present or do we need to sync asynchronously?",
-            ],
-            "transcript_chunks": 0,
-            "powered_by": "MeetMaxxing AI",
-        }
-
-    now = time.time()
-    last_time = _last_call_times.get(cache_key, 0.0)
-    last_count = _last_chunk_counts.get(cache_key, 0)
-
-    if len(chunks) == last_count:
-        _consecutive_unchanged[cache_key] = _consecutive_unchanged.get(cache_key, 0) + 1
-    else:
-        _consecutive_unchanged[cache_key] = 0
-
-    unchanged_count = _consecutive_unchanged.get(cache_key, 0)
-    adaptive_delay = 45.0 if unchanged_count >= 3 else 28.0
-
-    if not force and (now - last_time < adaptive_delay or len(chunks) == last_count):
-        if cache_key in _last_results:
-            return _last_results[cache_key]
-    if force and (now - last_time < 6.0):
-        if cache_key in _last_results:
-            return _last_results[cache_key]
-
-    transcript_text = _format_window(chunks)
-
-    context_block = ""
-    if context:
-        context_block = (
-            f"Meeting context:\n"
-            f"- Title: {context.get('title', 'Unknown')}\n"
-            f"- Attendees: {', '.join(context.get('attendees', []))}\n"
-            f"- Agenda: {context.get('agenda', 'None provided')}\n\n"
-        )
-
-    # Fetch uploaded context documents scoped to the meeting's org
-    uploaded_context = ""
-    try:
-        from ..memory.embeddings import embed_text
-        from ..memory.qdrant_client import search_memories
-        from ..memory.schemas import MemoryFilter, MemoryType
-
-        org_id = (context or {}).get("org_id", "")
-        if org_id:
-            # use document embedding cache for meeting context overview query
             q_vec = await embed_text("meeting context overview")
             mem_filter = MemoryFilter(
                 org_id=org_id,
@@ -164,82 +69,142 @@ async def run_realtime_agent(
                 query_vector=q_vec, memory_filter=mem_filter, limit=3
             )
             if context_res:
-                uploaded_context = (
-                    "\n\nUploaded Meeting Context Documents:\n"
-                    + "\n".join(r.text for r in context_res)
+                return "\n\nUploaded Meeting Context Documents:\n" + "\n".join(
+                    r.text for r in context_res
                 )
-    except Exception as e:
-        logger.debug("[Realtime Agent] Could not fetch uploaded context: {}", e)
+        except Exception as e:
+            logger.debug("[Realtime Agent] Could not fetch uploaded context: {}", e)
+        return ""
 
-    prompt = f"{context_block}{uploaded_context}\nNew transcript utterances:\n{transcript_text}"
+    async def run(self, **kwargs: Any) -> dict[str, Any]:
+        meeting_id: str = kwargs["meeting_id"]
+        context: dict | None = kwargs.get("context")
+        force: bool = bool(kwargs.get("force", False))
+        user_id: str | None = kwargs.get("user_id") or (context or {}).get("user_id")
+        org_id: str | None = (context or {}).get("org_id") or None
+        cache_key = _CACHE.scoped_key(meeting_id, org_id)
 
-    try:
-        from ..core.llm_fallback import generate_content_with_fallback
-
-        raw, powered_by = await generate_content_with_fallback(
-            prompt=prompt,
-            system_instruction=_SYSTEM_PROMPT,
-            response_format_json=True,
-            bypass_cache=force,
-            max_tokens=600,
-            user_id=user_id,
+        raw_chunks = await get_transcript_window(
+            meeting_id, last_n=settings.REALTIME_WINDOW_MINUTES * 20, org_id=org_id
         )
-        result = parse_json_clean(raw or "{}")
-        if not isinstance(result, dict):
-            result = {}
-        result["powered_by"] = powered_by
-    except Exception as e:
-        logger.error("[Realtime Agent] LLM failed: {}", e)
-        if cache_key in _last_results and _last_results[cache_key].get("suggestions"):
-            return _last_results[cache_key]
-        return {
+        dom_chunks = [c for c in raw_chunks if c.get("source") != "audio"]
+        chunks = dom_chunks or raw_chunks
+
+        if not chunks:
+            try:
+                from ..core.database import get_meeting_record, get_supabase_admin
+
+                m_rec = await self.run_db(
+                    lambda: get_meeting_record(get_supabase_admin(), meeting_id, org_id)
+                )
+                if m_rec and m_rec.get("transcript_data"):
+                    chunks = list(m_rec["transcript_data"])
+            except Exception:
+                pass
+
+        chunks = chunks[-(settings.REALTIME_WINDOW_MINUTES * 10) :]
+        if not chunks:
+            return {
+                "meeting_id": meeting_id,
+                "suggestions": [
+                    "Listening for spoken speech... Turn on Google Meet Captions (CC) or enable audio capture to begin real-time AI analysis."
+                ],
+                "risks": [],
+                "next_questions": [
+                    "What is the main agenda or target outcome for today's call?",
+                    "Are all required stakeholders present or do we need to sync asynchronously?",
+                ],
+                "transcript_chunks": 0,
+                "powered_by": "MeetMaxxing AI",
+            }
+
+        now = time.time()
+        last_time = _CACHE.times.get(cache_key, 0.0)
+        last_count = _CACHE.counts.get(cache_key, 0)
+        if len(chunks) == last_count:
+            _CACHE.unchanged[cache_key] = _CACHE.unchanged.get(cache_key, 0) + 1
+        else:
+            _CACHE.unchanged[cache_key] = 0
+
+        adaptive_delay = 45.0 if _CACHE.unchanged.get(cache_key, 0) >= 3 else 28.0
+        cached = _CACHE.get(cache_key)
+        if cached and (
+            (
+                not force
+                and (now - last_time < adaptive_delay or len(chunks) == last_count)
+            )
+            or (force and now - last_time < 6.0)
+        ):
+            return cached
+
+        transcript_text = self.format_timestamped_transcript(chunks)
+        context_block = ""
+        if context:
+            context_block = (
+                f"Meeting context:\n"
+                f"- Title: {context.get('title', 'Unknown')}\n"
+                f"- Attendees: {', '.join(context.get('attendees', []))}\n"
+                f"- Agenda: {context.get('agenda', 'None provided')}\n\n"
+            )
+        uploaded_context = await self._fetch_uploaded_overview(org_id, meeting_id)
+        prompt = f"{context_block}{uploaded_context}\nNew transcript utterances:\n{transcript_text}"
+
+        try:
+            result, _, powered_by = await self.call_llm_json(
+                prompt, bypass_cache=force, user_id=user_id
+            )
+        except Exception as e:
+            logger.error("[Realtime Agent] LLM failed: {}", e)
+            if cached and cached.get("suggestions"):
+                return cached
+            return {
+                "meeting_id": meeting_id,
+                "error": "AI temporarily unavailable. Insights will auto-refresh shortly.",
+                "suggestions": ["Listening for conversation updates..."],
+                "risks": [],
+                "next_questions": ["Waiting for discussion context..."],
+                "transcript_chunks": len(chunks),
+                "powered_by": "Error",
+            }
+
+        from ..services.guardrails import validate_realtime_output
+
+        raw_suggs = _normalize_list(result.get("suggestions"), [])
+        validated_suggs = validate_realtime_output(raw_suggs, transcript_text)
+        res = {
             "meeting_id": meeting_id,
-            "error": "AI temporarily unavailable. Insights will auto-refresh shortly.",
-            "suggestions": ["Listening for conversation updates..."],
-            "risks": [],
-            "next_questions": ["Waiting for discussion context..."],
+            "suggestions": _normalize_list(
+                validated_suggs,
+                [
+                    "Acknowledge the points made so far and ask the speaker to elaborate on next steps.",
+                    "Summarize key takeaways to ensure team alignment before moving to the next topic.",
+                ],
+            ),
+            "risks": _normalize_list(result.get("risks"), []),
+            "next_questions": _normalize_list(
+                result.get("next_questions") or result.get("next_question"),
+                [
+                    "What is the expected timeline and primary owner for this milestone?",
+                    "Are there any immediate blockers or dependencies we need to resolve?",
+                ],
+            ),
             "transcript_chunks": len(chunks),
-            "powered_by": "Error",
+            "powered_by": powered_by or "Unknown API",
         }
+        _CACHE.set(cache_key, res, count=len(chunks), ts=now)
+        return res
 
-    from ..services.guardrails import validate_realtime_output
 
-    raw_suggs = result.get("suggestions") or []
-    if isinstance(raw_suggs, str):
-        raw_suggs = [raw_suggs]
-    validated_suggs = validate_realtime_output(raw_suggs, transcript_text)
+_AGENT = RealtimeAgent()
+_format_window = BaseAgent.format_timestamped_transcript
 
-    # Intelligent fallback if LLM returned empty list
-    final_suggs = [str(s).strip() for s in validated_suggs if s and str(s).strip()]
-    if not final_suggs:
-        final_suggs = [
-            "Acknowledge the points made so far and ask the speaker to elaborate on next steps.",
-            "Summarize key takeaways to ensure team alignment before moving to the next topic.",
-        ]
 
-    raw_risks = result.get("risks") or []
-    if isinstance(raw_risks, str):
-        raw_risks = [raw_risks]
-
-    raw_nq = result.get("next_questions") or result.get("next_question") or []
-    if isinstance(raw_nq, str):
-        raw_nq = [raw_nq]
-    final_nq = [str(q).strip() for q in raw_nq if q and str(q).strip()]
-    if not final_nq:
-        final_nq = [
-            "What is the expected timeline and primary owner for this milestone?",
-            "Are there any immediate blockers or dependencies we need to resolve?",
-        ]
-
-    res = {
-        "meeting_id": meeting_id,
-        "suggestions": final_suggs,
-        "risks": [str(r).strip() for r in raw_risks if r and str(r).strip()],
-        "next_questions": final_nq,
-        "transcript_chunks": len(chunks),
-        "powered_by": result.get("powered_by", "Unknown API"),
-    }
-    _last_call_times[cache_key] = now
-    _last_chunk_counts[cache_key] = len(chunks)
-    _last_results[cache_key] = res
-    return res
+async def run_realtime_agent(
+    meeting_id: str,
+    context: dict | None = None,
+    force: bool = False,
+    user_id: str | None = None,
+) -> dict:
+    return await _AGENT.run(
+        meeting_id=meeting_id, context=context, force=force, user_id=user_id
+    )

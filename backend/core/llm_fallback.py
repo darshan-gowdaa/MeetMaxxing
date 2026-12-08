@@ -1,7 +1,11 @@
+"""Multi-provider LLM router with OOP fallback strategies, circuit breaking, and caching."""
+
+from abc import ABC, abstractmethod
 import asyncio
+from dataclasses import dataclass, field
 import json
 import time
-from typing import Any
+from typing import Any, ClassVar
 
 import httpx
 from cachetools import TTLCache
@@ -29,6 +33,16 @@ _NON_CHAT_TOKENS = (
     "image",
     "vision-preview",
 )
+_PLACEHOLDER_KEYS = frozenset(
+    {
+        "",
+        "your-gemini-api-key",
+        "mock-key",
+        "your-groq-key",
+        "your-openrouter-key",
+        "your-perplexity-key",
+    }
+)
 
 
 def get_http_client() -> httpx.AsyncClient:
@@ -44,14 +58,15 @@ def get_http_client() -> httpx.AsyncClient:
 
 
 def _is_placeholder(key: str) -> bool:
-    return not key or key.strip() in [
-        "",
-        "your-gemini-api-key",
-        "mock-key",
-        "your-groq-key",
-        "your-openrouter-key",
-        "your-perplexity-key",
-    ]
+    return not key or key.strip() in _PLACEHOLDER_KEYS
+
+
+def _build_messages(system_instruction: str, prompt: str) -> list[dict]:
+    msgs = []
+    if system_instruction:
+        msgs.append({"role": "system", "content": system_instruction})
+    msgs.append({"role": "user", "content": prompt})
+    return msgs
 
 
 async def _discover_groq_models(http_client: httpx.AsyncClient, key: str) -> list[str]:
@@ -107,7 +122,7 @@ async def _call_openai_compat_detailed(
     provider: str = "",
     timeout: float = 8.0,
 ) -> tuple[str | None, int | None, str | None]:
-    # helper for apis that follow the openai chat completion format
+    """Invoke any OpenAI-compatible chat completions endpoint."""
     payload: dict[str, Any] = {
         "model": model,
         "messages": messages,
@@ -183,111 +198,126 @@ async def _call_openai_compat(
     return text
 
 
-def _build_messages(system_instruction: str, prompt: str) -> list[dict]:
-    msgs = []
-    if system_instruction:
-        msgs.append({"role": "system", "content": system_instruction})
-    msgs.append({"role": "user", "content": prompt})
-    return msgs
+@dataclass(frozen=True)
+class FallbackRequest:
+    prompt: str
+    system_instruction: str
+    temperature: float
+    max_tokens: int
+    response_format_json: bool
+    user_id: str | None
+    http_client: httpx.AsyncClient
+    messages: list[dict] = field(init=False)
 
-
-async def generate_content_with_fallback(
-    prompt: str,
-    system_instruction: str = "",
-    temperature: float = 0.3,
-    max_tokens: int = 600,
-    response_format_json: bool = False,
-    cache_ttl: int = 300,
-    bypass_cache: bool = False,
-    user_id: str | None = None,
-) -> tuple[str, str]:
-    # handles routing queries to available llm providers in priority order
-    cache_key_prompt = (
-        f"{user_id or 'global'}:{system_instruction}:{response_format_json}:{prompt}"
-    )
-    if not bypass_cache:
-        cached = await rate_limiter.get_cached_response(
-            cache_key_prompt, "fallback", temperature
+    def __post_init__(self) -> None:
+        object.__setattr__(
+            self, "messages", _build_messages(self.system_instruction, self.prompt)
         )
-        if cached:
-            return cached["text"], cached["provider"]
 
-    http_client = get_http_client()
-    errors = []
 
-    async def _cache_and_return(text: str, provider_str: str) -> tuple[str, str]:
-        await rate_limiter.set_cached_response(
-            cache_key_prompt,
-            "fallback",
-            temperature,
-            {"text": text, "provider": provider_str},
-            cache_ttl,
-        )
-        return text, provider_str
+class FallbackProvider(ABC):
+    """Base strategy for a single provider tier inside `LLMRouter`."""
 
-    # 0. User BYOK (Bring Your Own Key) check
-    if user_id:
+    provider_id: str = ""
+    display_name: str = ""
+
+    def _get_api_key(self) -> str:
+        return ""
+
+    async def execute(
+        self, req: FallbackRequest, errors: list[str]
+    ) -> tuple[str, str] | None:
+        key = self._get_api_key()
+        if _is_placeholder(key) or not await rate_limiter.acquire(
+            self.provider_id, wait=False
+        ):
+            errors.append(f"{self.display_name}: skipped (no key or degraded)")
+            return None
+        return await self._invoke(req, key, errors)
+
+    @abstractmethod
+    async def _invoke(
+        self, req: FallbackRequest, key: str, errors: list[str]
+    ) -> tuple[str, str] | None:
+        """Attempt generation and return (text, provider_label) on success."""
+
+
+class ByokFallbackProvider:
+    """User-owned BYOK tier resolved dynamically on demand."""
+
+    async def execute(self, req: FallbackRequest) -> tuple[str, str] | None:
+        if not req.user_id:
+            return None
         try:
-            from .byok import resolve_user_byok, call_byok_provider
+            from .byok import call_byok_provider, resolve_user_byok
 
-            byok_cfg = await resolve_user_byok(user_id)
-            if byok_cfg:
-                b_provider = byok_cfg["provider"]
-                b_model = byok_cfg["model"]
-                b_key = byok_cfg["api_key"]
-                logger.info(
-                    "[LLM BYOK] Routing request to user key for provider={}, model={}",
-                    b_provider,
-                    b_model,
+            byok_cfg = await resolve_user_byok(req.user_id)
+            if not byok_cfg:
+                return None
+            b_provider = byok_cfg["provider"]
+            b_model = byok_cfg["model"]
+            logger.info(
+                "[LLM BYOK] Routing request to user key for provider={}, model={}",
+                b_provider,
+                b_model,
+            )
+            byok_text = await call_byok_provider(
+                http_client=req.http_client,
+                provider=b_provider,
+                model=b_model,
+                api_key=byok_cfg["api_key"],
+                prompt=req.prompt,
+                system_instruction=req.system_instruction,
+                temperature=req.temperature,
+                max_tokens=req.max_tokens,
+                response_format_json=req.response_format_json,
+            )
+            if byok_text:
+                return (
+                    byok_text,
+                    f"BYOK: {b_provider.capitalize()} ({b_model or 'default'})",
                 )
-                byok_text = await call_byok_provider(
-                    http_client=http_client,
-                    provider=b_provider,
-                    model=b_model,
-                    api_key=b_key,
-                    prompt=prompt,
-                    system_instruction=system_instruction,
-                    temperature=temperature,
-                    max_tokens=max_tokens,
-                    response_format_json=response_format_json,
-                )
-                if byok_text:
-                    label = f"BYOK: {b_provider.capitalize()} ({b_model or 'default'})"
-                    return await _cache_and_return(byok_text, label)
-                logger.warning(
-                    "[LLM BYOK] User key for {} failed; falling back to MeetMaxxing AI default pool.",
-                    b_provider,
-                )
+            logger.warning(
+                "[LLM BYOK] User key for {} failed; falling back to MeetMaxxing AI default pool.",
+                b_provider,
+            )
         except Exception as byok_err:
             logger.warning(
                 "[LLM BYOK] Error in BYOK resolution/execution: {}", byok_err
             )
+        return None
 
-    # 1. Google Gemini (fast fail on quota exhaustion)
-    gemini_key = settings.GEMINI_API_KEY
-    if not _is_placeholder(gemini_key) and await rate_limiter.acquire(
-        "gemini", wait=False
-    ):
+
+class GeminiFallbackProvider(FallbackProvider):
+    provider_id = "gemini"
+    display_name = "Gemini"
+
+    def _get_api_key(self) -> str:
+        return settings.GEMINI_API_KEY
+
+    async def _invoke(
+        self, req: FallbackRequest, key: str, errors: list[str]
+    ) -> tuple[str, str] | None:
+        global _gemini_client, _gemini_client_key
         try:
             from google import genai
             from google.genai import types as genai_types
 
-            global _gemini_client, _gemini_client_key
-            if _gemini_client is None or _gemini_client_key != gemini_key:
-                _gemini_client = genai.Client(api_key=gemini_key)
-                _gemini_client_key = gemini_key
+            if _gemini_client is None or _gemini_client_key != key:
+                _gemini_client = genai.Client(api_key=key)
+                _gemini_client_key = key
             client = _gemini_client
 
             config_kwargs: dict[str, Any] = {
-                "temperature": temperature,
-                "max_output_tokens": max_tokens,
+                "temperature": req.temperature,
+                "max_output_tokens": req.max_tokens,
             }
-            if system_instruction:
-                config_kwargs["system_instruction"] = system_instruction
-            if response_format_json:
+            if req.system_instruction:
+                config_kwargs["system_instruction"] = req.system_instruction
+            if req.response_format_json:
                 config_kwargs["response_mime_type"] = "application/json"
 
-            gemini_models = list(
+            models = list(
                 dict.fromkeys(
                     [
                         settings.GEMINI_FLASH_MODEL,
@@ -296,14 +326,13 @@ async def generate_content_with_fallback(
                     ]
                 )
             )
-
-            for g_model in gemini_models:
+            for g_model in models:
                 try:
                     try:
                         response = await asyncio.wait_for(
                             client.aio.models.generate_content(
                                 model=g_model,
-                                contents=prompt,
+                                contents=req.prompt,
                                 config=genai_types.GenerateContentConfig(
                                     **config_kwargs
                                 ),
@@ -311,26 +340,25 @@ async def generate_content_with_fallback(
                             timeout=10.0,
                         )
                     except (RuntimeError, NotImplementedError) as re:
-                        if "event loop" in str(re).lower():
-                            loop = asyncio.get_running_loop()
-                            response = await asyncio.wait_for(
-                                loop.run_in_executor(
-                                    None,
-                                    lambda m=g_model: client.models.generate_content(
-                                        model=m,
-                                        contents=prompt,
-                                        config=genai_types.GenerateContentConfig(
-                                            **config_kwargs
-                                        ),
+                        if "event loop" not in str(re).lower():
+                            raise
+                        loop = asyncio.get_running_loop()
+                        response = await asyncio.wait_for(
+                            loop.run_in_executor(
+                                None,
+                                lambda m=g_model: client.models.generate_content(
+                                    model=m,
+                                    contents=req.prompt,
+                                    config=genai_types.GenerateContentConfig(
+                                        **config_kwargs
                                     ),
                                 ),
-                                timeout=10.0,
-                            )
-                        else:
-                            raise
+                            ),
+                            timeout=10.0,
+                        )
                     if response and response.text:
-                        rate_limiter.record_success("gemini")
-                        return await _cache_and_return(
+                        rate_limiter.record_success(self.provider_id)
+                        return (
                             response.text.strip(),
                             f"MeetMaxxing AI (Gemini - {g_model})",
                         )
@@ -342,161 +370,192 @@ async def generate_content_with_fallback(
                         "[LLM Fallback] Gemini ({}) failed: {}", g_model, err_desc
                     )
                     if "429" in str(inner_e) or "RESOURCE_EXHAUSTED" in str(inner_e):
-                        rate_limiter.record_failure("gemini", is_quota=True)
+                        rate_limiter.record_failure(self.provider_id, is_quota=True)
                         break
-                    continue
         except Exception as e:
             errors.append(f"Gemini: {type(e).__name__}: {e}")
             if "429" in str(e) or "RESOURCE_EXHAUSTED" in str(e):
-                rate_limiter.record_failure("gemini", is_quota=True)
+                rate_limiter.record_failure(self.provider_id, is_quota=True)
             logger.debug("[LLM Fallback] Gemini failed: {}", e)
-    else:
-        errors.append("Gemini: skipped (no key or degraded)")
+        return None
 
-    # 2. OpenRouter (paid models when funded, automatic :free fallback on 402/low balance)
-    global _openrouter_credits_low_until
-    openrouter_key = settings.OPENROUTER_API_KEY
-    if not _is_placeholder(openrouter_key) and await rate_limiter.acquire(
-        "openrouter", wait=False
-    ):
-        paid_models = [
-            "google/gemini-2.5-flash",
-            "meta-llama/llama-3.3-70b-instruct",
-            "deepseek/deepseek-chat",
-        ]
-        free_models = [
-            "openrouter/free",
-            "google/gemma-4-26b-a4b-it:free",
-            "google/gemma-4-31b-it:free",
-        ]
-        openrouter_models = (
-            free_models
-            if time.time() < _openrouter_credits_low_until
-            else paid_models + free_models
-        )
-        or_headers = {
-            "HTTP-Referer": "https://meetmaxxing.vercel.app",
-            "X-Title": "MeetMaxxing",
-        }
-        or_msgs = _build_messages(system_instruction, prompt)
-        for m in openrouter_models:
-            if (
-                time.time() < _openrouter_credits_low_until
-                and not m.endswith(":free")
-                and m != "openrouter/free"
-            ):
+
+class OpenAICompatFallbackProvider(FallbackProvider):
+    """Shared execution skeleton for OpenRouter, Groq, and Perplexity pools."""
+
+    url: str = ""
+    timeout: float = 8.0
+    extra_headers: dict[str, str] | None = None
+
+    async def _models_for_request(self, req: FallbackRequest, key: str) -> list[str]:
+        return []
+
+    def _use_json_format(self, req: FallbackRequest, model: str) -> bool:
+        return req.response_format_json
+
+    def _effective_max_tokens(self, req: FallbackRequest) -> int:
+        return req.max_tokens
+
+    def _label_for_model(self, model: str) -> str:
+        return f"MeetMaxxing AI ({self.display_name} - {model})"
+
+    def _on_failed_attempt(
+        self,
+        model: str,
+        status_code: int | None,
+        err_detail: str | None,
+    ) -> None:
+        pass
+
+    async def _invoke(
+        self, req: FallbackRequest, key: str, errors: list[str]
+    ) -> tuple[str, str] | None:
+        models = await self._models_for_request(req, key)
+        max_tokens = self._effective_max_tokens(req)
+        had_quota_err = False
+
+        for m in models:
+            if not self._should_attempt_model(m):
                 continue
             try:
-                use_json_fmt = (
-                    response_format_json
-                    and not m.endswith(":free")
-                    and m != "openrouter/free"
-                )
                 text, status_code, err_detail = await _call_openai_compat_detailed(
-                    http_client,
-                    "https://openrouter.ai/api/v1/chat/completions",
-                    openrouter_key,
+                    req.http_client,
+                    self.url,
+                    key,
                     m,
-                    or_msgs,
-                    temperature,
+                    req.messages,
+                    req.temperature,
                     max_tokens,
-                    use_json_fmt,
-                    extra_headers=or_headers,
-                    provider="openrouter",
-                    timeout=8.0,
+                    self._use_json_format(req, m),
+                    extra_headers=self.extra_headers,
+                    provider=self.provider_id,
+                    timeout=self.timeout,
                 )
                 if text:
-                    rate_limiter.record_success("openrouter")
-                    return await _cache_and_return(
-                        text, f"MeetMaxxing AI (OpenRouter - {m})"
-                    )
+                    rate_limiter.record_success(self.provider_id)
+                    return text, self._label_for_model(m)
                 if err_detail:
-                    errors.append(f"OpenRouter ({m}): {err_detail}")
-                if status_code == 402:
-                    _openrouter_credits_low_until = time.time() + 3600.0
-                    # Jump straight to free models instead of burning repeated 402 calls
-                    if not m.endswith(":free") and m != "openrouter/free":
-                        continue
+                    errors.append(f"{self.display_name} ({m}): {err_detail}")
+                if status_code in (401, 402, 429) or (
+                    err_detail and "quota" in err_detail.lower()
+                ):
+                    had_quota_err = True
+                self._on_failed_attempt(m, status_code, err_detail)
             except Exception as e:
-                errors.append(f"OpenRouter ({m}): {e}")
-        rate_limiter.record_failure("openrouter")
-    else:
-        errors.append("OpenRouter: skipped (no key or degraded)")
+                errors.append(f"{self.display_name} ({m}): {e}")
 
-    # 3. Groq (high speed inference using active enabled chat models)
-    groq_key = settings.GROQ_API_KEY
-    if not _is_placeholder(groq_key) and await rate_limiter.acquire("groq", wait=False):
-        groq_models = await _discover_groq_models(http_client, groq_key)
-        for m in groq_models:
-            try:
-                text, _, err_detail = await _call_openai_compat_detailed(
-                    http_client,
-                    "https://api.groq.com/openai/v1/chat/completions",
-                    groq_key,
-                    m,
-                    _build_messages(system_instruction, prompt),
-                    temperature,
-                    max_tokens,
-                    response_format_json,
-                    provider="groq",
-                    timeout=6.0,
-                )
-                if text:
-                    rate_limiter.record_success("groq")
-                    return await _cache_and_return(text, f"MeetMaxxing AI (Groq - {m})")
-                if err_detail:
-                    errors.append(f"Groq ({m}): {err_detail}")
-            except Exception as e:
-                errors.append(f"Groq ({m}): {e}")
-        rate_limiter.record_failure("groq")
-    else:
-        errors.append("Groq: skipped (no key or degraded)")
+        rate_limiter.record_failure(self.provider_id, is_quota=had_quota_err)
+        return None
 
-    # 4. Perplexity (live search and reasoning model)
-    perplexity_key = settings.PERPLEXITY_API_KEY
-    if not _is_placeholder(perplexity_key) and await rate_limiter.acquire(
-        "perplexity", wait=False
-    ):
-        try:
-            pplx_tokens = max(max_tokens, 30)
-            text, status_code, err_detail = await _call_openai_compat_detailed(
-                http_client,
-                "https://api.perplexity.ai/chat/completions",
-                perplexity_key,
-                "sonar",
-                _build_messages(system_instruction, prompt),
-                temperature,
-                pplx_tokens,
-                response_format_json=False,
-                provider="perplexity",
-                timeout=7.0,
-            )
-            if text:
-                rate_limiter.record_success("perplexity")
-                return await _cache_and_return(
-                    text, "MeetMaxxing AI (Perplexity Sonar)"
-                )
-            if err_detail:
-                errors.append(f"Perplexity: {err_detail}")
-            is_quota_err = status_code in (401, 402, 429) or (
-                err_detail and "quota" in err_detail.lower()
-            )
-            rate_limiter.record_failure("perplexity", is_quota=bool(is_quota_err))
-        except Exception as e:
-            rate_limiter.record_failure("perplexity")
-            errors.append(f"Perplexity: {e}")
-    else:
-        errors.append("Perplexity: skipped (no key or degraded)")
+    def _should_attempt_model(self, model: str) -> bool:
+        return True
 
-    logger.error("[LLM Fallback] All providers failed: {}", " | ".join(errors))
 
-    if response_format_json:
+class OpenRouterFallbackProvider(OpenAICompatFallbackProvider):
+    provider_id = "openrouter"
+    display_name = "OpenRouter"
+    url = "https://openrouter.ai/api/v1/chat/completions"
+    timeout = 8.0
+    extra_headers: ClassVar[dict[str, str]] = {
+        "HTTP-Referer": "https://meetmaxxing.vercel.app",
+        "X-Title": "MeetMaxxing",
+    }
+    _PAID_MODELS = (
+        "google/gemini-2.5-flash",
+        "meta-llama/llama-3.3-70b-instruct",
+        "deepseek/deepseek-chat",
+    )
+    _FREE_MODELS = (
+        "openrouter/free",
+        "google/gemma-4-26b-a4b-it:free",
+        "google/gemma-4-31b-it:free",
+    )
+
+    def _get_api_key(self) -> str:
+        return settings.OPENROUTER_API_KEY
+
+    @staticmethod
+    def _is_free(model: str) -> bool:
+        return model.endswith(":free") or model == "openrouter/free"
+
+    async def _models_for_request(self, req: FallbackRequest, key: str) -> list[str]:
+        if time.time() < _openrouter_credits_low_until:
+            return list(self._FREE_MODELS)
+        return list(self._PAID_MODELS + self._FREE_MODELS)
+
+    def _should_attempt_model(self, model: str) -> bool:
+        return time.time() >= _openrouter_credits_low_until or self._is_free(model)
+
+    def _use_json_format(self, req: FallbackRequest, model: str) -> bool:
+        return req.response_format_json and not self._is_free(model)
+
+    def _on_failed_attempt(
+        self, model: str, status_code: int | None, err_detail: str | None
+    ) -> None:
+        global _openrouter_credits_low_until
+        if status_code == 402:
+            _openrouter_credits_low_until = time.time() + 3600.0
+
+
+class GroqFallbackProvider(OpenAICompatFallbackProvider):
+    provider_id = "groq"
+    display_name = "Groq"
+    url = "https://api.groq.com/openai/v1/chat/completions"
+    timeout = 6.0
+
+    def _get_api_key(self) -> str:
+        return settings.GROQ_API_KEY
+
+    async def _models_for_request(self, req: FallbackRequest, key: str) -> list[str]:
+        return await _discover_groq_models(req.http_client, key)
+
+
+class PerplexityFallbackProvider(OpenAICompatFallbackProvider):
+    provider_id = "perplexity"
+    display_name = "Perplexity"
+    url = "https://api.perplexity.ai/chat/completions"
+    timeout = 7.0
+
+    def _get_api_key(self) -> str:
+        return settings.PERPLEXITY_API_KEY
+
+    async def _models_for_request(self, req: FallbackRequest, key: str) -> list[str]:
+        return ["sonar"]
+
+    def _use_json_format(self, req: FallbackRequest, model: str) -> bool:
+        return False
+
+    def _effective_max_tokens(self, req: FallbackRequest) -> int:
+        return max(req.max_tokens, 30)
+
+    def _label_for_model(self, model: str) -> str:
+        return "MeetMaxxing AI (Perplexity Sonar)"
+
+
+class LLMRouter:
+    """Orchestrates cached lookup, BYOK tier, default fallback chain, and error payloads."""
+
+    def __init__(self) -> None:
+        self.byok = ByokFallbackProvider()
+        self.providers: tuple[FallbackProvider, ...] = (
+            GeminiFallbackProvider(),
+            OpenRouterFallbackProvider(),
+            GroqFallbackProvider(),
+            PerplexityFallbackProvider(),
+        )
+
+    @staticmethod
+    def _error_response(
+        errors: list[str], response_format_json: bool
+    ) -> tuple[str, str]:
         is_rate_limit = any("429" in e or "RESOURCE_EXHAUSTED" in e for e in errors)
         err_msg = (
             "Rate limit reached on AI providers. Retrying shortly."
             if is_rate_limit
             else "AI services unavailable. Please check configuration."
         )
+        if not response_format_json:
+            return err_msg, "API Error"
         mock = {
             "error": err_msg,
             "error_type": "QUOTA_EXCEEDED" if is_rate_limit else "API_ERROR",
@@ -513,10 +572,79 @@ async def generate_content_with_fallback(
         }
         return json.dumps(mock), "API Error"
 
-    is_rate_limit = any("429" in e or "RESOURCE_EXHAUSTED" in e for e in errors)
-    err_msg = (
-        "Rate limit reached on AI providers. Retrying shortly."
-        if is_rate_limit
-        else "AI services unavailable. Please check configuration."
+    async def generate(
+        self,
+        prompt: str,
+        system_instruction: str = "",
+        temperature: float = 0.3,
+        max_tokens: int = 600,
+        response_format_json: bool = False,
+        cache_ttl: int = 300,
+        bypass_cache: bool = False,
+        user_id: str | None = None,
+    ) -> tuple[str, str]:
+        cache_key = f"{user_id or 'global'}:{system_instruction}:{response_format_json}:{prompt}"
+        if not bypass_cache:
+            cached = await rate_limiter.get_cached_response(
+                cache_key, "fallback", temperature
+            )
+            if cached:
+                return cached["text"], cached["provider"]
+
+        req = FallbackRequest(
+            prompt=prompt,
+            system_instruction=system_instruction,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            response_format_json=response_format_json,
+            user_id=user_id,
+            http_client=get_http_client(),
+        )
+        errors: list[str] = []
+
+        result = await self.byok.execute(req)
+        if not result:
+            for provider in self.providers:
+                result = await provider.execute(req, errors)
+                if result:
+                    break
+
+        if result:
+            text, label = result
+            await rate_limiter.set_cached_response(
+                cache_key,
+                "fallback",
+                temperature,
+                {"text": text, "provider": label},
+                cache_ttl,
+            )
+            return text, label
+
+        logger.error("[LLM Fallback] All providers failed: {}", " | ".join(errors))
+        return self._error_response(errors, response_format_json)
+
+
+_ROUTER = LLMRouter()
+
+
+async def generate_content_with_fallback(
+    prompt: str,
+    system_instruction: str = "",
+    temperature: float = 0.3,
+    max_tokens: int = 600,
+    response_format_json: bool = False,
+    cache_ttl: int = 300,
+    bypass_cache: bool = False,
+    user_id: str | None = None,
+) -> tuple[str, str]:
+    """Route an LLM prompt across BYOK and fallback providers with caching."""
+    return await _ROUTER.generate(
+        prompt=prompt,
+        system_instruction=system_instruction,
+        temperature=temperature,
+        max_tokens=max_tokens,
+        response_format_json=response_format_json,
+        cache_ttl=cache_ttl,
+        bypass_cache=bypass_cache,
+        user_id=user_id,
     )
-    return err_msg, "API Error"

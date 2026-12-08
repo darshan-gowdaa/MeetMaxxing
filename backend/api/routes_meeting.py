@@ -1,10 +1,8 @@
-"""
-Meeting management endpoints — end meeting, trigger post-processing pipeline.
-"""
+"""Meeting management endpoints — end meeting, reprocess, calendar follow-up, transcript refinement."""
 
-import asyncio
-import logging
 from datetime import UTC, datetime, timedelta
+import logging
+from typing import Any
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from pydantic import BaseModel, Field
@@ -15,18 +13,24 @@ from ..core.database import (
     get_supabase_admin,
     require_scoped_meeting,
 )
+from ..core.utils import parse_json_clean
+from ..services.calendar_service import create_calendar_event
 from ..services.meeting_pipeline import run_end_pipeline
+from .base import ScopedSupabaseRepo
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/meeting", tags=["meeting"])
+
+# Export alias preserved for tests and background task patching.
+_run_end_pipeline = run_end_pipeline
 
 
 class EndMeetingRequest(BaseModel):
     title: str = ""
     attendees: list[str] = []
     max_participants: int = Field(default=1, ge=1, le=100)
-    calendar_token: dict | None = None  # user's Google OAuth token for scheduling
+    calendar_token: dict | None = None
 
 
 class ScheduleFollowupRequest(BaseModel):
@@ -37,6 +41,83 @@ class ScheduleFollowupRequest(BaseModel):
     attendees: list[str]
 
 
+class TranscriptRefiner:
+    """Encapsulates LLM prompt building and merge formatting for transcript cleanup."""
+
+    _SYSTEM_RULES = (
+        "You are an expert transcription editor. Review the following raw meeting transcript.\n"
+        "Your task is to produce a CLEARED, REFINED, and HIGHLY READABLE transcript.\n"
+        "CRITICAL RULES:\n"
+        "1. MERGE duplicate or stuttered sentences completely.\n"
+        "2. REMOVE ALL filler words (e.g., um, uh, like, you know, sort of).\n"
+        "3. COMBINE consecutive utterances by the same speaker into a single fluent paragraph where appropriate.\n"
+        "4. FIX grammar, correct obvious diarization (speaker) errors, and make it read like a professional script.\n"
+        "5. PRESERVE all original meaning, decisions, and context. Do NOT summarize; just clean it perfectly.\n\n"
+        'Output ONLY a JSON object with a single key "transcript" containing an array of objects, '
+        "each containing: speaker, timestamp_ms, text.\n\nRaw transcript:\n"
+    )
+
+    @classmethod
+    async def refine(
+        cls, transcript_data: list[dict[str, Any]], user_id: str
+    ) -> list[dict[str, Any]]:
+        from ..core.llm_fallback import generate_content_with_fallback
+
+        raw_text = "\n".join(
+            f"[{t.get('timestamp_ms', 0)}ms] {t.get('speaker', 'Unknown')}: {t.get('text', '')}"
+            for t in transcript_data
+        )
+        refined_json_str, _ = await generate_content_with_fallback(
+            cls._SYSTEM_RULES + raw_text,
+            response_format_json=True,
+            bypass_cache=True,
+            max_tokens=8192,
+            user_id=user_id,
+        )
+        if not refined_json_str:
+            raise ValueError("Failed to get response from AI providers")
+
+        parsed = parse_json_clean(refined_json_str)
+        if isinstance(parsed, dict) and "transcript" in parsed:
+            refined_list = parsed["transcript"]
+        elif isinstance(parsed, list):
+            refined_list = parsed
+        else:
+            raise ValueError("LLM did not return a valid list or transcript object")
+        if not isinstance(refined_list, list):
+            raise TypeError("LLM did not return a list inside transcript")
+
+        for item in refined_list:
+            item["source"] = "refined"
+        raw_chunks = [t for t in transcript_data if t.get("source") != "refined"]
+        for chunk in raw_chunks:
+            if not chunk.get("source"):
+                chunk["source"] = "dom"
+        return raw_chunks + refined_list
+
+
+def _queue_end_pipeline(
+    background_tasks: BackgroundTasks,
+    *,
+    meeting_id: str,
+    title: str,
+    attendees: list[str],
+    max_participants: int,
+    calendar_token: dict | None,
+    user: dict[str, Any],
+) -> None:
+    background_tasks.add_task(
+        _run_end_pipeline,
+        meeting_id=meeting_id,
+        title=title,
+        attendees=attendees,
+        max_participants=max_participants,
+        calendar_token=calendar_token,
+        org_id=user["org_id"],
+        user_id=user["user_id"],
+    )
+
+
 @router.post("/{meeting_id}/end")
 async def end_meeting(
     meeting_id: str,
@@ -44,21 +125,13 @@ async def end_meeting(
     background_tasks: BackgroundTasks,
     user: dict = Depends(get_current_user),
 ):
-    """
-    Trigger meeting-end pipeline:
-    1. Fetch full transcript from Redis
-    2. Persist transcript to Supabase
-    3. Run Summary Agent (async background)
-    4. Lyzr guardrail validation
-    5. Persist summary + memory to Qdrant
-    6. Run Scheduler Agent if follow-up needed
-    """
-    # Verify caller owns or may create the meeting before queueing end pipeline
+    """Trigger meeting-end post-processing pipeline."""
     rec = require_scoped_meeting(
         meeting_id, user["org_id"], user["user_id"], create_if_missing=True
     )
+    supabase = get_supabase_admin()
+    canonical_id = rec.get("id") or meeting_id
     try:
-        supabase = get_supabase_admin()
         if rec and rec.get("id"):
             supabase.table("meetings").update(
                 {
@@ -69,16 +142,14 @@ async def end_meeting(
     except Exception:
         pass
 
-    canonical_id = rec.get("id") or meeting_id
-    background_tasks.add_task(
-        _run_end_pipeline,
+    _queue_end_pipeline(
+        background_tasks,
         meeting_id=canonical_id,
         title=req.title,
         attendees=req.attendees,
         max_participants=req.max_participants,
         calendar_token=req.calendar_token,
-        org_id=user["org_id"],
-        user_id=user["user_id"],
+        user=user,
     )
     return {"status": "processing", "meeting_id": canonical_id}
 
@@ -91,24 +162,22 @@ async def reprocess_meeting(
 ):
     """Re-trigger the summary pipeline for a stuck/failed meeting."""
     supabase = get_supabase_admin()
-    rec = get_meeting_record(supabase, meeting_id, user["org_id"])
-    if not rec:
-        raise HTTPException(status_code=404, detail="Meeting not found")
-
+    repo = ScopedSupabaseRepo(supabase, user)
+    rec = repo.get_meeting_or_404(meeting_id)
     target_id = rec.get("id") or meeting_id
     supabase.table("meetings").update({"status": "processing"}).eq("id", target_id).eq(
         "org_id", user["org_id"]
     ).execute()
 
-    background_tasks.add_task(
-        _run_end_pipeline,
+    attendees = rec.get("attendees") or []
+    _queue_end_pipeline(
+        background_tasks,
         meeting_id=target_id,
         title=rec.get("title", ""),
-        attendees=rec.get("attendees") or [],
-        max_participants=len(rec.get("attendees") or []) or 1,
+        attendees=attendees,
+        max_participants=len(attendees) or 1,
         calendar_token=None,
-        org_id=user["org_id"],
-        user_id=user["user_id"],
+        user=user,
     )
     return {"status": "reprocessing", "meeting_id": target_id}
 
@@ -121,21 +190,8 @@ async def schedule_followup(
 ):
     """Explicitly schedule a follow-up meeting using user's calendar token."""
     supabase = get_supabase_admin()
-    user_res = await asyncio.to_thread(
-        lambda: (
-            supabase.table("users")
-            .select("calendar_token")
-            .eq("id", user["user_id"])
-            .maybe_single()
-            .execute()
-        )
-    )
-    if not user_res or not user_res.data or not user_res.data.get("calendar_token"):
-        raise HTTPException(
-            status_code=400, detail="No Google Calendar OAuth token provided."
-        )
-
-    calendar_token = user_res.data.get("calendar_token")
+    repo = ScopedSupabaseRepo(supabase, user)
+    calendar_token = await repo.get_calendar_token(required=True)
 
     try:
         event_start = datetime.fromisoformat(
@@ -147,30 +203,27 @@ async def schedule_followup(
         )
 
     event_end = event_start + timedelta(minutes=req.duration_minutes)
-
-    # Normalize to UTC and emit a clean RFC3339 "Z" timestamp. Using
-    # `isoformat() + "Z"` on an aware datetime previously produced an invalid
-    # double-offset value like "2026-01-01T10:00:00+00:00Z".
     start_utc = event_start if event_start.tzinfo else event_start.replace(tzinfo=UTC)
     end_utc = event_end if event_end.tzinfo else event_end.replace(tzinfo=UTC)
-    start_ts = start_utc.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-    end_ts = end_utc.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-
     calendar_payload = {
         "summary": req.title,
         "description": req.description,
-        "start": {"dateTime": start_ts, "timeZone": "UTC"},
-        "end": {"dateTime": end_ts, "timeZone": "UTC"},
+        "start": {
+            "dateTime": start_utc.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "timeZone": "UTC",
+        },
+        "end": {
+            "dateTime": end_utc.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "timeZone": "UTC",
+        },
         "attendees": [{"email": e} for e in req.attendees if "@" in e],
     }
 
-    from ..services.calendar_service import create_calendar_event
-
     try:
         result = await create_calendar_event(calendar_payload, calendar_token)
-    except Exception as e:
-        logger.error(f"Failed to create explicit calendar event: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+    except Exception as exc:
+        logger.error(f"Failed to create explicit calendar event: {exc}")
+        raise HTTPException(status_code=500, detail=str(exc))
 
     schedule_result = {
         "scheduled": True,
@@ -182,20 +235,11 @@ async def schedule_followup(
         "start_time": event_start.isoformat(),
         "attendees": req.attendees,
     }
-
     meeting = get_meeting_record(supabase, meeting_id, user["org_id"])
     target_id = meeting["id"] if meeting else meeting_id
-
-    await asyncio.to_thread(
-        lambda: (
-            supabase.table("meetings")
-            .update({"scheduling_result": schedule_result})
-            .eq("id", target_id)
-            .eq("org_id", user["org_id"])
-            .execute()
-        )
+    await repo.update_scoped(
+        "meetings", target_id, {"scheduling_result": schedule_result}
     )
-
     return {"status": "success", "scheduling_result": schedule_result}
 
 
@@ -205,100 +249,17 @@ async def refine_transcript(
     user: dict = Depends(get_current_user),
 ):
     """Refine the transcript using AI."""
-    supabase = get_supabase_admin()
-    meeting = get_meeting_record(supabase, meeting_id, user["org_id"])
-    if not meeting:
-        raise HTTPException(status_code=404, detail="Meeting not found")
-
+    repo = ScopedSupabaseRepo(get_supabase_admin(), user)
+    meeting = repo.get_meeting_or_404(meeting_id)
     target_id = meeting.get("id") or meeting_id
     transcript_data = meeting.get("transcript_data") or []
-
     if not transcript_data:
         raise HTTPException(status_code=400, detail="No transcript data found")
 
     try:
-        from ..core.llm_fallback import generate_content_with_fallback
-
-        raw_text = "\n".join(
-            [
-                f"[{t.get('timestamp_ms', 0)}ms] {t.get('speaker', 'Unknown')}: {t.get('text', '')}"
-                for t in transcript_data
-            ]
-        )
-
-        prompt = f"""You are an expert transcription editor. Review the following raw meeting transcript.
-Your task is to produce a CLEARED, REFINED, and HIGHLY READABLE transcript. 
-CRITICAL RULES:
-1. MERGE duplicate or stuttered sentences completely.
-2. REMOVE ALL filler words (e.g., um, uh, like, you know, sort of).
-3. COMBINE consecutive utterances by the same speaker into a single fluent paragraph where appropriate.
-4. FIX grammar, correct obvious diarization (speaker) errors, and make it read like a professional script.
-5. PRESERVE all original meaning, decisions, and context. Do NOT summarize; just clean it perfectly.
-
-Output ONLY a JSON object with a single key "transcript" containing an array of objects, each containing:
-- speaker: The speaker's name
-- timestamp_ms: The original timestamp in ms (use the first timestamp of the merged chunk)
-- text: The perfectly refined, clean text
-
-Raw transcript:
-{raw_text}"""
-
-        import json
-
-        refined_json_str, _ = await generate_content_with_fallback(
-            prompt,
-            response_format_json=True,
-            bypass_cache=True,
-            max_tokens=8192,
-            user_id=user["user_id"],
-        )
-
-        if not refined_json_str:
-            raise ValueError("Failed to get response from AI providers")
-
-        # sometimes LLMs return JSON inside markdown block
-        refined_json_str = refined_json_str.strip()
-        refined_json_str = refined_json_str.removeprefix("```json")
-        refined_json_str = refined_json_str.removeprefix("```")
-        refined_json_str = refined_json_str.removesuffix("```")
-
-        refined_data = json.loads(refined_json_str.strip())
-
-        # Ensure format
-        if isinstance(refined_data, dict) and "transcript" in refined_data:
-            refined_list = refined_data["transcript"]
-        elif isinstance(refined_data, list):
-            refined_list = refined_data
-        else:
-            raise ValueError("LLM did not return a valid list or transcript object")
-
-        if isinstance(refined_list, list):
-            for item in refined_list:
-                item["source"] = "refined"
-
-            # Keep raw transcript chunks so users can toggle between Raw and Refined
-            raw_chunks = [t for t in transcript_data if t.get("source") != "refined"]
-            for r in raw_chunks:
-                if not r.get("source"):
-                    r["source"] = "dom"
-
-            combined = raw_chunks + refined_list
-            await asyncio.to_thread(
-                lambda: (
-                    supabase.table("meetings")
-                    .update({"transcript_data": combined})
-                    .eq("id", target_id)
-                    .eq("org_id", user["org_id"])
-                    .execute()
-                )
-            )
-            return {"status": "success", "transcript_data": combined}
-        else:
-            raise TypeError("LLM did not return a list inside transcript")
-    except Exception as e:
-        logger.error(f"Failed to refine transcript: {e}")
+        combined = await TranscriptRefiner.refine(transcript_data, user["user_id"])
+        await repo.update_scoped("meetings", target_id, {"transcript_data": combined})
+        return {"status": "success", "transcript_data": combined}
+    except Exception as exc:
+        logger.error(f"Failed to refine transcript: {exc}")
         raise HTTPException(status_code=500, detail="Failed to refine transcript")
-
-
-# Export alias for backwards compatibility and background task execution
-_run_end_pipeline = run_end_pipeline

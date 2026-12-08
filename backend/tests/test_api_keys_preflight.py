@@ -708,3 +708,43 @@ def test_check_status_handles_undecryptable_key_without_400(monkeypatch):
         assert stored_updates and stored_updates[0]["status"] == "invalid"
     finally:
         app.dependency_overrides.pop(get_current_user, None)
+
+
+def test_preflight_location_unsupported_400(monkeypatch):
+    """400 FAILED_PRECONDITION location block maps to location_unsupported without raw JSON leak."""
+
+    async def mock_get(self, url, headers=None):
+        return httpx.Response(
+            status_code=400,
+            json={
+                "error": {
+                    "code": 400,
+                    "message": "User location is not supported for the API use.",
+                    "status": "FAILED_PRECONDITION",
+                }
+            },
+            request=httpx.Request("GET", url),
+        )
+
+    monkeypatch.setattr(httpx.AsyncClient, "get", mock_get)
+
+    res = client.post(
+        "/api-keys/test",
+        json={"provider_id": "google", "api_key": "AIzaSy-test-key"},
+    )
+    assert res.status_code == 200
+    data = res.json()
+    assert data["valid"] is False
+    assert data["status"] == "unavailable"
+    assert data["error_code"] == "location_unsupported"
+    assert '"status":' not in (data["error"] or "")
+    assert "location" in (data["error"] or "").lower()
+
+    # Non-location 400 JSON extracts readable message cleanly without raw JSON slice
+    status, code, msg = _normalize_http_response(
+        400,
+        '{"error": {"code": 400, "message": "Model quota tier disabled.", "status": "INVALID_ARGUMENT"}}',
+    )
+    assert status == "invalid"
+    assert code == "provider_error_400"
+    assert msg == "Provider error 400: Model quota tier disabled."

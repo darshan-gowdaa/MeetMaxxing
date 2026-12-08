@@ -37,35 +37,46 @@ def get_supabase_admin() -> Client:
 def get_meeting_record(
     supabase, meeting_id: str, org_id: str = None, active_only: bool = False
 ) -> dict | None:
-    """Fetch a meeting by UUID or google_meet_link code."""
+    """Fetch a meeting by UUID or google_meet_link / Meet title code."""
     if not meeting_id:
         return None
 
     is_uuid = is_valid_uuid(meeting_id)
     clean_id = meeting_id.replace("https://meet.google.com/", "").strip("/")
 
-    try:
-        query = supabase.table("meetings").select("*")
-        if is_uuid:
-            query = query.eq("id", meeting_id)
-        else:
-            # Search by exact meet code first; optionally restrict to active rows on rejoin
-            query = query.eq("google_meet_link", clean_id)
-            if active_only:
-                query = query.eq("status", "active")
-
+    def _run_query(filter_col: str, filter_val: str) -> dict | None:
+        query = supabase.table("meetings").select("*").eq(filter_col, filter_val)
+        if not is_uuid and active_only:
+            query = query.eq("status", "active")
         if org_id:
             query = query.eq("org_id", org_id)
-
         res = query.order("created_at", desc=True).execute()
-        if res.data:
-            return res.data[0]
+        return res.data[0] if res.data else None
+
+    if is_uuid:
+        try:
+            return _run_query("id", meeting_id)
+        except Exception as e:
+            from loguru import logger
+
+            logger.warning("[DB] get_meeting_record UUID query failed: {}", e)
+            return None
+
+    try:
+        found = _run_query("google_meet_link", clean_id)
+        if found:
+            return found
+    except Exception:
+        # Deployed DB may omit google_meet_link; fall back to canonical Meet title
+        pass
+
+    try:
+        return _run_query("title", f"Meet - {clean_id}")
     except Exception as e:
         from loguru import logger
 
-        logger.warning("[DB] get_meeting_record query failed: {}", e)
-
-    return None
+        logger.warning("[DB] get_meeting_record fallback query failed: {}", e)
+        return None
 
 
 def ensure_meeting_record(
