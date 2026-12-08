@@ -103,13 +103,16 @@ export default function NotificationsPage() {
 
   useEffect(() => {
     if (!token) return;
+    const ctrl = new AbortController();
     const fetchSettings = async () => {
       try {
         const res = await fetch(`${API_URL}/api/settings/`, {
-          headers: { Authorization: `Bearer ${token}` }
+          headers: { Authorization: `Bearer ${token}` },
+          signal: ctrl.signal,
         });
-        if (!res.ok) return;
+        if (!res.ok || ctrl.signal.aborted) return;
         const data = await res.json();
+        if (ctrl.signal.aborted) return;
         if (data.notifications) {
           const remote = data.notifications;
           setNotifs((prev) => {
@@ -117,10 +120,10 @@ export default function NotificationsPage() {
               email: typeof remote.email === "boolean" ? remote.email : prev.email,
               reminders: typeof remote.reminders === "boolean" ? remote.reminders : prev.reminders,
               in_app: typeof remote.in_app === "boolean" ? remote.in_app : prev.in_app,
-              action_items_due: typeof remote.action_items_due === "boolean" 
-                ? remote.action_items_due 
+              action_items_due: typeof remote.action_items_due === "boolean"
+                ? remote.action_items_due
                 : (typeof remote.action_item_reminders === "boolean" ? remote.action_item_reminders : prev.action_items_due),
-              prep_alerts_lead_time: remote.prep_alerts_lead_time 
+              prep_alerts_lead_time: remote.prep_alerts_lead_time
                 || (remote.prep_lead_time_minutes ? `${remote.prep_lead_time_minutes}m` : prev.prep_alerts_lead_time),
               daily_digest_time: remote.daily_digest_time || remote.digest_time || prev.daily_digest_time,
             };
@@ -130,26 +133,27 @@ export default function NotificationsPage() {
             return merged;
           });
         }
-      } catch (e) {
-        console.error(e);
+      } catch {
+        // non-fatal
       } finally {
-        setLoading(false);
+        if (!ctrl.signal.aborted) setLoading(false);
       }
     };
-    fetchSettings();
+    void fetchSettings();
+    return () => ctrl.abort();
   }, [token]);
 
   const toggleNotif = async (key: 'email' | 'reminders' | 'in_app' | 'action_items_due') => {
-    const previous = notifs[key];
-    const newNotifs = { ...notifs, [key]: !previous };
-    
-    // Optimistic UI + localStorage
-    setNotifs(newNotifs);
-    try {
-      localStorage.setItem("meetmaxxing_notifications", JSON.stringify(newNotifs));
-    } catch {}
+    let previous = false;
+    setNotifs((prev) => {
+      previous = prev[key];
+      const next = { ...prev, [key]: !previous };
+      try {
+        localStorage.setItem("meetmaxxing_notifications", JSON.stringify(next));
+      } catch {}
+      return next;
+    });
 
-    // When enabling in_app, prompt for browser permission if still default
     if (key === "in_app" && !previous && permissionState === "default") {
       requestBrowserPermission();
     }
@@ -158,36 +162,40 @@ export default function NotificationsPage() {
       showMessage("Notification preference updated locally", { variant: "default" });
       return;
     }
-    
+
     try {
       const res = await fetch(`${API_URL}/api/settings/`, {
         method: "PATCH",
-        headers: { 
+        headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${token}` 
+          Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify({ notifications: newNotifs })
+        body: JSON.stringify({ notifications: { [key]: !previous } }),
       });
-      if (!res.ok) throw new Error("Failed to save");
+      if (!res.ok) throw new Error("Save failed");
       showMessage("Notification preference updated", { variant: "success" });
     } catch {
-      // Revert on error
-      setNotifs({ ...notifs, [key]: previous });
-      try {
-        localStorage.setItem("meetmaxxing_notifications", JSON.stringify({ ...notifs, [key]: previous }));
-      } catch {}
-      showMessage("Failed to update notification setting", { variant: "error" });
+      setNotifs((prev) => {
+        const reverted = { ...prev, [key]: previous };
+        try {
+          localStorage.setItem("meetmaxxing_notifications", JSON.stringify(reverted));
+        } catch {}
+        return reverted;
+      });
+      showMessage("Couldn't save notification setting.", { variant: "error" });
     }
   };
 
   const updateSelect = async (key: 'prep_alerts_lead_time' | 'daily_digest_time', value: string) => {
-    const previous = notifs[key];
-    const newNotifs = { ...notifs, [key]: value };
-
-    setNotifs(newNotifs);
-    try {
-      localStorage.setItem("meetmaxxing_notifications", JSON.stringify(newNotifs));
-    } catch {}
+    let previous = "";
+    setNotifs((prev) => {
+      previous = prev[key];
+      const next = { ...prev, [key]: value };
+      try {
+        localStorage.setItem("meetmaxxing_notifications", JSON.stringify(next));
+      } catch {}
+      return next;
+    });
 
     if (!token) {
       showMessage("Notification timing saved locally", { variant: "default" });
@@ -197,20 +205,23 @@ export default function NotificationsPage() {
     try {
       const res = await fetch(`${API_URL}/api/settings/`, {
         method: "PATCH",
-        headers: { 
+        headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${token}` 
+          Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify({ notifications: newNotifs })
+        body: JSON.stringify({ notifications: { [key]: value } }),
       });
-      if (!res.ok) throw new Error("Failed to save");
+      if (!res.ok) throw new Error("Save failed");
       showMessage("Notification timing saved", { variant: "success" });
     } catch {
-      setNotifs({ ...notifs, [key]: previous });
-      try {
-        localStorage.setItem("meetmaxxing_notifications", JSON.stringify({ ...notifs, [key]: previous }));
-      } catch {}
-      showMessage("Failed to update notification timing", { variant: "error" });
+      setNotifs((prev) => {
+        const reverted = { ...prev, [key]: previous };
+        try {
+          localStorage.setItem("meetmaxxing_notifications", JSON.stringify(reverted));
+        } catch {}
+        return reverted;
+      });
+      showMessage("Couldn't update notification timing.", { variant: "error" });
     }
   };
 

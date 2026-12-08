@@ -25,6 +25,9 @@ export default function EditDialog({
   onSuggestAiTitle,
 }: EditDialogProps) {
   const [title, setTitle] = useState(initialTitle || "");
+  const titleRef = useRef(title);
+  titleRef.current = title;
+  const mountedRef = useRef(true);
   const [suggesting, setSuggesting] = useState(false);
   const [suggestions, setSuggestions] = useState<string[]>([]);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -33,9 +36,11 @@ export default function EditDialog({
   const [mounted, setMounted] = useState(false);
 
   useEffect(() => {
+    mountedRef.current = true;
     setMounted(true);
     document.body.style.overflow = "hidden";
     return () => {
+      mountedRef.current = false;
       document.body.style.overflow = "unset";
     };
   }, []);
@@ -58,9 +63,11 @@ export default function EditDialog({
 
   const handleSuggest = async () => {
     if (!onSuggestAiTitle || suggesting || busy) return;
+    const titleAtClick = titleRef.current;
     setSuggesting(true);
     try {
       const res = await onSuggestAiTitle();
+      if (!mountedRef.current) return;
       let bestTitle = "";
       let alts: string[] = [];
 
@@ -72,17 +79,18 @@ export default function EditDialog({
         alts = Array.isArray(res.alternatives) ? res.alternatives.map((a) => a.trim()).filter(Boolean) : [];
       }
 
-      if (bestTitle) {
+      if (bestTitle && titleRef.current === titleAtClick) {
         setTitle(bestTitle);
       }
       if (alts.length > 0) {
         setSuggestions(alts);
       }
-    } catch (e) {
-      console.error("[EditDialog] AI suggestion error:", e);
-      showMessage("Failed to generate AI title suggestion", { variant: "error" });
+    } catch {
+      if (mountedRef.current) {
+        showMessage("Couldn't generate title suggestions right now.", { variant: "error" });
+      }
     } finally {
-      setSuggesting(false);
+      if (mountedRef.current) setSuggesting(false);
     }
   };
 

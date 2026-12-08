@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import { format, isToday, isYesterday } from 'date-fns';
 
 interface UseSelectableGridProps<T> {
@@ -24,6 +24,8 @@ export function useSelectableGrid<T>({
   const [activeGroup, setActiveGroup] = useState<string>("");
   const [manualSelectionMode, setManualSelectionMode] = useState(false);
   const [hydratedKey, setHydratedKey] = useState<string>("");
+  const getKeyRef = useRef(getKey);
+  getKeyRef.current = getKey;
 
   useEffect(() => {
     if (typeof sessionStorage === "undefined" || !storeKey) return;
@@ -94,8 +96,9 @@ export function useSelectableGrid<T>({
   }, [items]);
 
   useEffect(() => {
-    const validKeys = new Set(items.map(getKey));
-    setTimeout(() => {
+    if (items.length === 0) return;
+    const validKeys = new Set(items.map((item) => getKeyRef.current(item)));
+    const id = setTimeout(() => {
       setSelectedKeys((prev) => {
         const next = new Set<string>();
         for (const k of prev) {
@@ -104,7 +107,8 @@ export function useSelectableGrid<T>({
         return next.size === prev.size ? prev : next;
       });
     }, 0);
-  }, [items, getKey]);
+    return () => clearTimeout(id);
+  }, [items]);
 
   const groups = useMemo(() => {
     const map = new Map<string, T[]>();

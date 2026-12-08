@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { motion } from "framer-motion";
 import {
@@ -13,11 +13,28 @@ import {
   RiPulseLine,
   RiErrorWarningLine,
 } from "@remixicon/react";
-import { Provider, PreflightTestResponse, PROVIDER_CONSOLE_URLS } from "../../types";
+import { Provider, PreflightTestResponse, DiscoveredModel, PROVIDER_CONSOLE_URLS } from "../../types";
 import { Md3LoadingIndicator } from "@/components/atoms/Md3Loading";
 import { useDialogA11y } from "@/hooks/useDialogA11y";
 import { useSnackbar } from "@/components/providers/SnackbarProvider";
 import { BACKEND_URL } from "@/lib/api";
+import { broadcastExtensionKeySync, toUserError } from "@/lib/errors";
+
+function rankGoogleModel(id: string, cw?: number): { score: number; tier: string } {
+  const m = id.toLowerCase();
+  let score = 50;
+  if (m.includes("2.5-pro") || m.includes("3-pro") || m.includes("ultra")) score = 95;
+  else if (m.includes("2.5-flash")) score = 86;
+  else if (m.includes("2.0-flash")) score = 74;
+  else if (m.includes("1.5-pro")) score = 68;
+  else if (m.includes("1.5-flash")) score = 58;
+  if (m.includes("thinking") || m.includes("reasoning")) score += 4;
+  if (m.includes("lite")) score -= 8;
+  if (m.includes("preview") || m.includes("exp")) score -= 1;
+  if (cw && cw > 0) score += Math.min(2, Math.log10(cw) * 0.2);
+  const tier = score >= 88 ? "Frontier" : score >= 76 ? "Flagship" : score >= 60 ? "Balanced" : "Fast";
+  return { score: Math.round(score * 100) / 100, tier };
+}
 
 export function AddKeyDialog({
   provider,
@@ -38,14 +55,22 @@ export function AddKeyDialog({
   const [testing, setTesting] = useState(false);
   const [verifiedInBrowser, setVerifiedInBrowser] = useState(false);
   const [testResult, setTestResult] = useState<PreflightTestResponse | null>(null);
+  const keyValueRef = useRef(keyValue);
+  keyValueRef.current = keyValue;
+  const mountedRef = useRef(true);
+  const testAbortRef = useRef<AbortController | null>(null);
+  const discoveredModelsRef = useRef<DiscoveredModel[]>([]);
 
   const { showMessage } = useSnackbar();
 
   // lock background scrolling when modal is open
   useEffect(() => {
+    mountedRef.current = true;
     setMounted(true);
     document.body.style.overflow = "hidden";
     return () => {
+      mountedRef.current = false;
+      testAbortRef.current?.abort();
       document.body.style.overflow = "unset";
     };
   }, []);
@@ -68,35 +93,92 @@ export function AddKeyDialog({
   const titleId = "add-key-dialog-title";
 
   const verifyGoogleKeyInBrowser = async (
-    apiKey: string
+    apiKey: string,
+    signal: AbortSignal
   ): Promise<PreflightTestResponse> => {
     const t0 = performance.now();
     try {
       const res = await fetch(
         `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`,
-        { method: "GET" }
+        { method: "GET", signal }
       );
       const latency_ms = Math.round(performance.now() - t0);
       const payload = await res.json().catch(() => ({}));
       if (res.ok) {
-        const models = Array.isArray(payload.models)
+        const candidates: DiscoveredModel[] = Array.isArray(payload.models)
           ? payload.models
               .filter(
                 (m: { name?: string; supportedGenerationMethods?: string[] }) =>
                   Array.isArray(m.supportedGenerationMethods) &&
                   m.supportedGenerationMethods.includes("generateContent") &&
-                  !/embedding|imagen|tts|whisper|audio/i.test(m.name || "")
+                  !/embedding|imagen|tts|whisper|audio|veo|lyria|aqa|robotics/i.test(m.name || "")
               )
-              .map((m: { name?: string }) => (m.name || "").replace(/^models\//, ""))
-              .filter(Boolean)
+              .map((m: { name?: string; displayName?: string; inputTokenLimit?: number }) => {
+                const id = (m.name || "").replace(/^models\//, "");
+                const { score, tier } = rankGoogleModel(id, m.inputTokenLimit);
+                return {
+                  id,
+                  name: m.displayName || id,
+                  context_window: m.inputTokenLimit,
+                  intelligence_score: score,
+                  intelligence_tier: tier,
+                };
+              })
+              .filter((m: DiscoveredModel) => Boolean(m.id))
+              .sort((a: DiscoveredModel, b: DiscoveredModel) => (b.intelligence_score || 0) - (a.intelligence_score || 0))
           : [];
+
+        // Probe every listed chat model concurrently (max 5 at a time) so only working models appear
+        const working: DiscoveredModel[] = [];
+        const concurrency = 5;
+        for (let i = 0; i < candidates.length && !signal.aborted; i += concurrency) {
+          const batch = candidates.slice(i, i + concurrency);
+          const probed = await Promise.all(
+            batch.map(async (model) => {
+              const pt0 = performance.now();
+              try {
+                const probeRes = await fetch(
+                  `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model.id)}:generateContent?key=${encodeURIComponent(apiKey)}`,
+                  {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({
+                      contents: [{ role: "user", parts: [{ text: "hi" }] }],
+                      generationConfig: { maxOutputTokens: 1 },
+                    }),
+                    signal,
+                  }
+                );
+                if (probeRes.ok) {
+                  return {
+                    ...model,
+                    verified: true,
+                    latency_ms: Math.round(performance.now() - pt0),
+                  };
+                }
+              } catch {
+                // ignore aborted / non-responding candidate
+              }
+              return null;
+            })
+          );
+          for (const item of probed) {
+            if (item) working.push(item);
+          }
+        }
+
+        const verifiedModels = working.length > 0 ? working : candidates;
+        discoveredModelsRef.current = verifiedModels;
         return {
-          valid: true,
+          valid: working.length > 0 || candidates.length > 0,
           latency_ms,
           error_code: "browser_verified",
           error_message:
-            "Verified directly from your browser. Note: the hosted API server is in a region Google restricts for Gemini API calls; inference may need Groq/OpenRouter or a US backend region.",
-          models,
+            working.length > 0
+              ? `Verified ${working.length} working model${working.length > 1 ? "s" : ""} directly from your browser.`
+              : "Key is recognized in your browser, though no chat models responded cleanly right now.",
+          models: verifiedModels.map((m) => m.id),
+          discovered_models: verifiedModels,
         };
       }
       const apiErrMsg = String(payload?.error?.message || "").trim();
@@ -107,7 +189,7 @@ export function AddKeyDialog({
           latency_ms,
           error_code: "location_unsupported",
           error_message:
-            "Google Gemini is blocked in both the API server region and your current network location. Turn off VPN/Private Relay or try Groq or OpenRouter.",
+            "Google Gemini isn't available from both our server location and your current network. Turn off any VPN or try Groq or OpenRouter.",
         };
       }
       if (
@@ -120,20 +202,20 @@ export function AddKeyDialog({
           valid: false,
           latency_ms,
           error_code: "invalid_key",
-          error_message: "Invalid Google Gemini API key.",
+          error_message: "That key wasn't recognized. Please double-check and try again.",
         };
       }
       return {
         valid: false,
         latency_ms,
         error_code: "provider_error",
-        error_message: apiErrMsg || `Google returned HTTP ${res.status}`,
+        error_message: toUserError(apiErrMsg, "Couldn't verify that key right now."),
       };
     } catch {
       return {
         valid: false,
         error_code: "network_error",
-        error_message: "Unable to reach Google Gemini from your browser.",
+        error_message: "Couldn't reach Google from your browser right now.",
       };
     }
   };
@@ -142,8 +224,12 @@ export function AddKeyDialog({
   const handleTestConnection = async () => {
     const trimmedKey = keyValue.trim();
     if (!trimmedKey || !token) return;
+    testAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    testAbortRef.current = ctrl;
     setTesting(true);
     setVerifiedInBrowser(false);
+    discoveredModelsRef.current = [];
     setTestResult(null);
 
     try {
@@ -157,65 +243,100 @@ export function AddKeyDialog({
           provider_id: provider.id,
           key: trimmedKey,
         }),
+        signal: ctrl.signal,
       });
 
       const data = await res.json().catch(() => ({}));
+      if (ctrl.signal.aborted || !mountedRef.current || keyValueRef.current.trim() !== trimmedKey) {
+        return;
+      }
 
       if (res.ok) {
         const isSuccess =
           data.valid !== undefined ? Boolean(data.valid) : data.status === "valid";
         if (!isSuccess && provider.id === "google" && data.error_code === "location_unsupported") {
-          const browserResult = await verifyGoogleKeyInBrowser(trimmedKey);
+          const browserResult = await verifyGoogleKeyInBrowser(trimmedKey, ctrl.signal);
+          if (ctrl.signal.aborted || !mountedRef.current || keyValueRef.current.trim() !== trimmedKey) {
+            return;
+          }
           setVerifiedInBrowser(browserResult.valid);
           setTestResult(browserResult);
           if (browserResult.valid) {
-            showMessage("Google Gemini key verified via browser.", { variant: "success" });
+            showMessage("Google Gemini key verified", { variant: "success" });
           } else {
             showMessage(
-              browserResult.error_message || "Unable to verify Google Gemini key.",
+              browserResult.error_message || "Unable to verify this key right now.",
               { variant: "error", duration: 6000 }
             );
           }
           return;
         }
 
-        const errMsg =
-          data.error_message || data.error || "Invalid API key or unable to reach provider.";
+        let liveModels: string[] | undefined = data.models;
+        if (isSuccess && provider.id !== "custom") {
+          try {
+            const modelsRes = await fetch(`${API_URL}/api-keys/models?verify=true`, {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                Authorization: `Bearer ${token}`,
+              },
+              body: JSON.stringify({ provider_id: provider.id, key: trimmedKey }),
+              signal: ctrl.signal,
+            });
+            if (modelsRes.ok) {
+              const mData = await modelsRes.json().catch(() => ({}));
+              if (Array.isArray(mData.models)) {
+                discoveredModelsRef.current = mData.models;
+                liveModels = mData.models.map((m: DiscoveredModel) => m.name || m.id);
+              }
+            }
+          } catch {}
+        }
+
+        if (ctrl.signal.aborted || !mountedRef.current || keyValueRef.current.trim() !== trimmedKey) {
+          return;
+        }
+
+        const errMsg = toUserError(
+          { status: res.status, error: data.error_message || data.error },
+          "Couldn't verify this key. Please check it and try again."
+        );
         setTestResult({
           valid: isSuccess,
           latency_ms: data.latency_ms,
           error_code: data.error_code,
           error_type: data.error_type,
-          error_message: errMsg,
-          models: data.models,
+          error_message: isSuccess ? undefined : errMsg,
+          models: liveModels,
           available_models: data.available_models,
         });
         if (!isSuccess) {
           showMessage(errMsg, { variant: "error", duration: 6000 });
         }
       } else {
-        const errMsg =
-          data.detail ||
-          data.error_message ||
-          data.error ||
-          `HTTP ${res.status}: Validation rejected by server`;
+        const errMsg = toUserError(
+          { status: res.status, detail: data.detail || data.error_message || data.error },
+          "Unable to test this key right now."
+        );
         setTestResult({
           valid: false,
-          error_type: data.error_type || "ValidationError",
           error_message: errMsg,
         });
         showMessage(errMsg, { variant: "error", duration: 6000 });
       }
     } catch (err: unknown) {
-      const errMsg = err instanceof Error ? err.message : "Network error verifying connection";
+      if (ctrl.signal.aborted || !mountedRef.current) return;
+      const errMsg = toUserError(err, "Couldn't reach the service to check your key.");
       setTestResult({
         valid: false,
-        error_type: "NetworkError",
         error_message: errMsg,
       });
       showMessage(errMsg, { variant: "error" });
     } finally {
-      setTesting(false);
+      if (mountedRef.current && !ctrl.signal.aborted) {
+        setTesting(false);
+      }
     }
   };
 
@@ -303,19 +424,22 @@ export function AddKeyDialog({
                   key: keyValue.trim(),
                   label: labelValue.trim(),
                   browser_verified: verifiedInBrowser,
+                  discovered_models: discoveredModelsRef.current,
                 }),
               });
               if (res.ok) {
+                broadcastExtensionKeySync({ action: "key_saved", provider: provider.id });
                 showMessage(`${provider.name} key saved`, { variant: "success" });
                 onAdded();
               } else {
                 const data = await res.json().catch(() => ({}));
-                showMessage(data.detail || "Failed to add key. Please try again.", {
-                  variant: "error",
-                });
+                showMessage(
+                  toUserError({ status: res.status, detail: data.detail }, "Couldn't save this key right now."),
+                  { variant: "error" }
+                );
               }
-            } catch {
-              showMessage("Network error occurred.", { variant: "error" });
+            } catch (err) {
+              showMessage(toUserError(err, "Couldn't save this key right now."), { variant: "error" });
             } finally {
               setSaving(false);
             }

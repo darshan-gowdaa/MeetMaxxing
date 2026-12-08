@@ -20,14 +20,30 @@ const AuthContext = createContext<AuthContextType>({
   signOut: async () => {},
 });
 
+function isJwtExpiringSoon(token: string, skewMs = 45_000): boolean {
+  try {
+    const part = token.split(".")[1];
+    if (!part) return false;
+    const base64 = part.replace(/-/g, "+").replace(/_/g, "/");
+    const padded = base64.padEnd(Math.ceil(base64.length / 4) * 4, "=");
+    const payload = JSON.parse(atob(padded));
+    if (typeof payload.exp !== "number") return false;
+    return payload.exp * 1000 - Date.now() < skewMs;
+  } catch {
+    return false;
+  }
+}
+
 function broadcastSessionToExtension(nextSession: Session | null) {
   if (typeof window === "undefined" || !nextSession?.access_token) return;
+  if (isJwtExpiringSoon(nextSession.access_token, 15_000)) return;
   try {
     window.postMessage(
       {
         type: "MEETMAXXING_AUTH_TOKEN",
         token: nextSession.access_token,
         refreshToken: nextSession.refresh_token,
+        issuedAt: Date.now(),
       },
       window.location.origin
     );
@@ -77,11 +93,18 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
     };
     window.addEventListener("message", onExtensionMessage);
 
-    // Re-sync session when returning to a web tab so extension always has fresh tokens
-    const onVisibility = () => {
-      if (document.visibilityState === "visible" && sessionRef.current?.access_token) {
-        broadcastSessionToExtension(sessionRef.current);
-      }
+    // Re-sync session when returning to a web tab so extension only receives fresh valid tokens
+    const onVisibility = async () => {
+      if (document.visibilityState !== "visible") return;
+      try {
+        const {
+          data: { session: liveSession },
+        } = await supabase.auth.getSession();
+        if (liveSession?.access_token) {
+          sessionRef.current = liveSession;
+          broadcastSessionToExtension(liveSession);
+        }
+      } catch {}
     };
     document.addEventListener("visibilitychange", onVisibility);
 
@@ -116,10 +139,23 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
       } else if (newSession?.access_token) {
         broadcastSessionToExtension(newSession);
         if (event === "SIGNED_IN") {
-          fetch(`${backendUrl}/api/auth/provision`, {
-            method: "POST",
-            headers: { Authorization: `Bearer ${newSession.access_token}` },
-          }).catch((err) => console.error("[AuthContext] Provision error:", err));
+          const provisionOnce = async () => {
+            try {
+              const res = await fetch(`${backendUrl}/api/auth/provision`, {
+                method: "POST",
+                headers: { Authorization: `Bearer ${newSession.access_token}` },
+              });
+              if (!res.ok && res.status >= 500) {
+                setTimeout(() => {
+                  fetch(`${backendUrl}/api/auth/provision`, {
+                    method: "POST",
+                    headers: { Authorization: `Bearer ${newSession.access_token}` },
+                  }).catch(() => {});
+                }, 2500);
+              }
+            } catch {}
+          };
+          void provisionOnce();
         }
       }
     });

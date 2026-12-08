@@ -40,7 +40,12 @@ export const ProfileSecurity = () => {
     try {
       const { error } = await supabase.auth.updateUser({ password });
       if (error) {
-        setMessage(error.message);
+        const lower = error.message.toLowerCase();
+        setMessage(
+          lower.includes("weak") || lower.includes("should")
+            ? "Please choose a stronger password meeting all requirements."
+            : "Couldn't update password right now. Please try again."
+        );
       } else {
         setMessage("Password updated successfully.");
         setPassword("");
@@ -68,7 +73,7 @@ export const ProfileSecurity = () => {
       });
 
       if (!res.ok) {
-        throw new Error(`Export failed with status ${res.status}`);
+        throw new Error("Export failed");
       }
 
       const blob = await res.blob();

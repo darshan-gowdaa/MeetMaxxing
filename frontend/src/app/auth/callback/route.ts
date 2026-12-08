@@ -37,7 +37,7 @@ export async function GET(request: NextRequest) {
       const { error } = await supabase.auth.exchangeCodeForSession(code);
       if (error) {
         return NextResponse.redirect(
-          `${origin}/login?error=${encodeURIComponent(error.message || "Authentication failed")}`
+          `${origin}/login?error=auth_failed`
         );
       }
       return supabaseResponse;
@@ -47,6 +47,6 @@ export async function GET(request: NextRequest) {
   }
 
   return NextResponse.redirect(
-    `${origin}/login?error=${encodeURIComponent(oauthError || "Invalid callback")}`
+    `${origin}/login?error=${oauthError === "access_denied" ? "access_denied" : "auth_failed"}`
   );
 }

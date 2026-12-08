@@ -95,13 +95,13 @@ export default function MeetingDetailPage({ params }: { params: Promise<{ id: st
           <div className="flex flex-col items-center gap-2">
             <p className="text-[14px] text-text font-bold tracking-wide">
               {coldStart
-                ? "Backend is warming up"
+                ? "Service is waking up"
                 : "Processing meeting transcript"}
             </p>
             <p className="text-[12px] text-text-muted max-w-xs text-center leading-relaxed">
               {coldStart
-                ? "The serverless instance is booting. This page will retry automatically once ready."
-                : "AI agents are generating structured decisions and action items from speaker turns."}
+                ? "The workspace service is starting up. This page will refresh automatically once ready."
+                : "Organizing decisions and action items from speaker turns."}
             </p>
             <div className="w-full max-w-xs mt-3">
               <M3LinearProgress mode="indeterminate" />

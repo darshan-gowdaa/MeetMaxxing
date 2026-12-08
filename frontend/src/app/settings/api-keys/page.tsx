@@ -1,11 +1,12 @@
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { AnimatePresence } from "framer-motion";
 import { RiKey2Line, RiPlugLine } from "@remixicon/react";
 import { useAuth } from "@/lib/auth-context";
 import { Provider, ApiKey } from "./types";
 import { useSnackbar } from "@/components/providers/SnackbarProvider";
+import { broadcastExtensionKeySync, toUserError } from "@/lib/errors";
 
 import { ApiKeysHero } from "./_components/organisms/ApiKeysHero";
 import { ProviderCard } from "./_components/organisms/ProviderCard";
@@ -29,6 +30,16 @@ export default function ApiKeysPage() {
 
 	const [addDialog, setAddDialog] = useState<Provider | null>(null);
 	const [helpDrawer, setHelpDrawer] = useState<Provider | null>(null);
+	const pendingDeleteTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+	const pendingDeleteIdsRef = useRef<Set<string>>(new Set());
+
+	useEffect(() => {
+		const timers = pendingDeleteTimersRef.current;
+		return () => {
+			timers.forEach((t) => clearTimeout(t));
+			timers.clear();
+		};
+	}, []);
 
 	const fetchKeys = useCallback(async (authToken?: string) => {
 		const tk = authToken || token;
@@ -39,13 +50,19 @@ export default function ApiKeysPage() {
 			});
 			if (res.ok) {
 				const data = await res.json();
-				setKeys(data.api_keys || []);
+				const list: ApiKey[] = (data.api_keys || []).filter(
+					(k: ApiKey) => !pendingDeleteIdsRef.current.has(k.id)
+				);
+				setKeys(list);
 			} else {
 				const errData = await res.json().catch(() => ({}));
-				showMessage(errData.detail || "Failed to load saved API keys", { variant: "error" });
+				showMessage(
+					toUserError({ status: res.status, detail: errData.detail }, "Couldn't load your saved keys."),
+					{ variant: "error" }
+				);
 			}
-		} catch {
-			showMessage("Network error loading API keys", { variant: "error" });
+		} catch (err) {
+			showMessage(toUserError(err, "Couldn't load your saved keys right now."), { variant: "error" });
 		}
 	}, [token, showMessage]);
 
@@ -56,10 +73,10 @@ export default function ApiKeysPage() {
 				const data = await res.json();
 				setProviders(data.providers || []);
 			} else {
-				showMessage("Failed to load API providers", { variant: "error" });
+				showMessage("Couldn't load available providers right now.", { variant: "error" });
 			}
-		} catch {
-			showMessage("Network error loading providers", { variant: "error" });
+		} catch (err) {
+			showMessage(toUserError(err, "Couldn't load providers right now."), { variant: "error" });
 		}
 	}, [showMessage]);
 
@@ -78,7 +95,7 @@ export default function ApiKeysPage() {
 			});
 			const data = await res.json().catch(() => ({}));
 			if (!res.ok) {
-				const errMsg = data.detail || data.error || "API key ping failed";
+				const errMsg = toUserError({ status: res.status, detail: data.detail || data.error }, "Couldn't check this key right now.");
 				setKeys((prev) =>
 					prev.map((k) =>
 						k.id === keyId
@@ -93,6 +110,7 @@ export default function ApiKeysPage() {
 				showMessage(errMsg, { variant: "error" });
 				return;
 			}
+			const cleanErr = data.error ? toUserError(data.error, "Key check couldn't complete.") : undefined;
 			setKeys((prev) =>
 				prev.map((k) =>
 					k.id === keyId
@@ -100,25 +118,26 @@ export default function ApiKeysPage() {
 								...k,
 								status: data.status,
 								latency_ms: data.latency_ms,
-								last_error_message_safe: data.error || data.last_error_message_safe,
+								last_error_message_safe: cleanErr,
 								last_checked_at: new Date().toISOString(),
 							}
 						: k
 				)
 			);
+			broadcastExtensionKeySync({ action: "key_checked", keyId });
 			if (data.status === "valid") {
 				showMessage(
-					`Connection valid${typeof data.latency_ms === "number" ? ` (${data.latency_ms} ms)` : ""}`,
+					`Connection verified${typeof data.latency_ms === "number" ? ` (${data.latency_ms} ms)` : ""}`,
 					{ variant: "success" }
 				);
 			} else {
-				showMessage(data.error || "API key check failed", { variant: "error" });
+				showMessage(cleanErr || "Key verification failed.", { variant: "error" });
 			}
-		} catch {
+		} catch (err) {
 			if (prevKey) {
 				setKeys((prev) => prev.map((k) => (k.id === keyId ? prevKey : k)));
 			}
-			showMessage("Network error checking API key", { variant: "error" });
+			showMessage(toUserError(err, "Couldn't check this key right now."), { variant: "error" });
 		}
 	};
 
@@ -126,30 +145,42 @@ export default function ApiKeysPage() {
  const keyToDelete = keys.find(k => k.id === keyId);
  if (!keyToDelete) return;
 
+ const existingTimer = pendingDeleteTimersRef.current.get(keyId);
+ if (existingTimer) clearTimeout(existingTimer);
+ pendingDeleteIdsRef.current.add(keyId);
+
  // Optimistic UI + Undo
  setKeys(prev => prev.filter(k => k.id !== keyId));
 
- let deleted = false;
+ let committed = false;
  const timeout = setTimeout(async () => {
- deleted = true;
+ committed = true;
+ pendingDeleteTimersRef.current.delete(keyId);
  try {
  const res = await fetch(`${API_URL}/api-keys/${keyId}`, {
  method:"DELETE",
  headers: { Authorization: `Bearer ${token}` }
  });
  if (!res.ok) throw new Error("Delete failed");
+ pendingDeleteIdsRef.current.delete(keyId);
+ broadcastExtensionKeySync({ action: "key_deleted", keyId });
  } catch {
+ pendingDeleteIdsRef.current.delete(keyId);
  setKeys(prev => (prev.some(k => k.id === keyId) ? prev : [...prev, keyToDelete]));
- showMessage("Failed to remove API key", { variant: "error" });
+ showMessage("Couldn't remove this key right now.", { variant: "error" });
  }
- }, 4000);
+ }, 3800);
+ pendingDeleteTimersRef.current.set(keyId, timeout);
 
- showMessage("API key removed", {
+ showMessage("Key removed", {
+ duration: 4000,
  action: {
  label:"Undo",
  onClick: () => {
  clearTimeout(timeout);
- if (!deleted) {
+ pendingDeleteTimersRef.current.delete(keyId);
+ pendingDeleteIdsRef.current.delete(keyId);
+ if (!committed) {
  setKeys(prev => (prev.some(k => k.id === keyId) ? prev : [...prev, keyToDelete]));
  }
  }
@@ -260,7 +291,7 @@ export default function ApiKeysPage() {
  <AddKeyDialog
  provider={addDialog}
  token={token}
- onAdded={() => { fetchKeys(); setAddDialog(null); }}
+ onAdded={() => { void fetchKeys(); broadcastExtensionKeySync({ action: "key_added" }); setAddDialog(null); }}
  onCancel={() => setAddDialog(null)}
  />
  )}

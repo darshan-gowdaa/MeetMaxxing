@@ -11,6 +11,7 @@ import {
   RiTimeLine,
 } from "@remixicon/react";
 import { ApiKey } from "../../types";
+import { formatKeyStatusLabel, toUserError } from "@/lib/errors";
 import { Md3LoadingIndicator } from "@/components/atoms/Md3Loading";
 
 export function ApiKeyBadge({
@@ -202,7 +203,7 @@ export function ApiKeyBadge({
                   <RiErrorWarningLine className="w-3.5 h-3.5 text-warning" />
                 )}
                 <span className={key.status === "valid" ? "text-success" : key.status === "invalid" ? "text-risk" : "text-warning"}>
-                  Status: {key.status}
+                  {formatKeyStatusLabel(key.status)}
                 </span>
               </div>
               {key.latency_ms !== undefined && key.latency_ms !== null && (
@@ -225,7 +226,7 @@ export function ApiKeyBadge({
 
             {key.last_error_message_safe && (
               <div className="text-[11px] text-risk bg-risk/10 border border-risk/25 rounded-lg p-2 leading-relaxed break-words">
-                {key.last_error_message_safe}
+                {toUserError(key.last_error_message_safe, "Key verification needs attention.")}
               </div>
             )}
           </div>,

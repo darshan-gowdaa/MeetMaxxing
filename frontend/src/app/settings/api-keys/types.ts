@@ -31,6 +31,19 @@ export interface ProviderCredential {
   latency_ms?: number;
 }
 
+export interface DiscoveredModel {
+  id: string;
+  name?: string;
+  description?: string;
+  context_window?: number;
+  verified?: boolean;
+  latency_ms?: number;
+  intelligence_score?: number;
+  intelligence_tier?: string;
+  pricing_per_meeting?: string;
+  capabilities?: string[];
+}
+
 export interface PreflightTestResponse {
   valid: boolean;
   latency_ms?: number;
@@ -38,15 +51,8 @@ export interface PreflightTestResponse {
   error_type?: string;
   error_message?: string;
   models?: string[];
+  discovered_models?: DiscoveredModel[];
   available_models?: string[];
-}
-
-export interface DiscoveredModel {
-  id: string;
-  name?: string;
-  description?: string;
-  pricing_per_meeting?: string;
-  capabilities?: string[];
 }
 
 export const PROVIDER_CONSOLE_URLS: Record<string, string> = {

@@ -1,5 +1,6 @@
-import { useState, useEffect, useMemo, useCallback } from 'react';
-import { getAuthToken, BACKEND_URL } from '@/lib/api';
+import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import { authFetch } from '@/lib/api';
+import { toUserError } from '@/lib/errors';
 import { useAuth } from '@/lib/auth-context';
 import { useSnackbar } from '@/components/providers/SnackbarProvider';
 
@@ -30,46 +31,49 @@ export function useContextManager() {
   const [viewTarget, setViewTarget] = useState<ContextFile | null>(null);
   const { showMessage } = useSnackbar();
 
+  const loadAbortRef = useRef<AbortController | null>(null);
+  const loadSeqRef = useRef(0);
+
   const load = useCallback(async (explicitToken?: string) => {
-    const token = explicitToken ?? (await getAuthToken());
-    if (!token) {
-      setLoading(false);
-      return;
-    }
+    loadAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    loadAbortRef.current = ctrl;
+    const seq = ++loadSeqRef.current;
     setLoading(true);
     try {
-      const res = await fetch(`${BACKEND_URL}/context/files`, {
-        headers: { "Authorization": `Bearer ${token}` }
-      });
+      const res = await authFetch("/context/files", { signal: ctrl.signal }, explicitToken);
+      if (ctrl.signal.aborted || seq !== loadSeqRef.current) return;
       if (res.ok) {
         const data = await res.json();
-        const list = data.files || [];
-        setFiles(list);
+        setFiles(data.files || []);
       } else {
-        showMessage("Failed to load files.", {
+        showMessage("Couldn't load your documents right now.", {
           variant: "error",
-          action: { label: "Retry", onClick: () => load(explicitToken) },
+          action: { label: "Retry", onClick: () => void load() },
         });
       }
-    } catch (e) {
-      console.error("API error:", e instanceof Error ? e.message : String(e));
-      showMessage("Network error loading files.", {
+    } catch (err) {
+      if (ctrl.signal.aborted || seq !== loadSeqRef.current) return;
+      showMessage(toUserError(err, "Couldn't reach the document library."), {
         variant: "error",
-        action: { label: "Retry", onClick: () => load(explicitToken) },
+        action: { label: "Retry", onClick: () => void load() },
       });
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) setLoading(false);
     }
   }, [showMessage]);
 
   useEffect(() => {
     if (authLoading) return;
     if (session?.access_token) {
-      load(session.access_token);
+      void load(session.access_token);
     } else {
       setLoading(false);
     }
-  }, [authLoading, session?.access_token, load]);
+    return () => {
+      loadAbortRef.current?.abort();
+    };
+  }, [authLoading, session?.user?.id, load]);
 
   const filtered = useMemo(() => {
     let result = [...files];
@@ -93,61 +97,54 @@ export function useContextManager() {
   }, [search, sortBy, files]);
 
   const handleMultiDelete = async (selectedFiles: ContextFile[]) => {
+    loadSeqRef.current += 1;
     try {
-      const token = await getAuthToken();
-      const promises = selectedFiles.map(file =>
-        fetch(`${BACKEND_URL}/context/clear_file`, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "Authorization": `Bearer ${token}`
-          },
-          body: JSON.stringify({ meeting_id: file.meeting_id, filename: file.filename })
-        })
+      const results = await Promise.allSettled(
+        selectedFiles.map((file) =>
+          authFetch("/context/clear_file", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ meeting_id: file.meeting_id, filename: file.filename }),
+          })
+        )
       );
-      const results = await Promise.allSettled(promises);
       const successfulFiles = selectedFiles.filter((_, i) => {
         const res = results[i];
         return res.status === "fulfilled" && res.value?.ok;
       });
       const failedCount = selectedFiles.length - successfulFiles.length;
 
-      const toDelete = new Set(successfulFiles.map(f => `${f.meeting_id}-${f.filename}`));
-      setFiles(prev => prev.filter(f => !toDelete.has(`${f.meeting_id}-${f.filename}`)));
+      const toDelete = new Set(successfulFiles.map((f) => `${f.meeting_id}-${f.filename}`));
+      setFiles((prev) => prev.filter((f) => !toDelete.has(`${f.meeting_id}-${f.filename}`)));
 
       if (failedCount > 0) {
-        showMessage(`${failedCount} file(s) could not be deleted`, { variant: "error" });
+        showMessage(`${failedCount} file(s) couldn't be removed`, { variant: "error" });
       } else {
         showMessage(`Deleted ${successfulFiles.length} file(s)`, { variant: "success" });
       }
-    } catch (e) {
-      showMessage("Delete failed", { variant: "error" });
-      console.error(e);
+    } catch {
+      showMessage("Couldn't remove those files right now.", { variant: "error" });
     }
   };
 
   const handleDelete = async () => {
     if (!deleteTarget) return;
+    loadSeqRef.current += 1;
     setDeleteBusy(true);
     try {
-      const token = await getAuthToken();
-      const res = await fetch(`${BACKEND_URL}/context/clear_file`, {
+      const res = await authFetch("/context/clear_file", {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "Authorization": `Bearer ${token}`
-        },
-        body: JSON.stringify({ meeting_id: deleteTarget.meeting_id, filename: deleteTarget.filename })
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ meeting_id: deleteTarget.meeting_id, filename: deleteTarget.filename }),
       });
       if (res.ok) {
-        setFiles(prev => prev.filter(f => !(f.meeting_id === deleteTarget.meeting_id && f.filename === deleteTarget.filename)));
+        setFiles((prev) => prev.filter((f) => !(f.meeting_id === deleteTarget.meeting_id && f.filename === deleteTarget.filename)));
         showMessage(`Deleted "${deleteTarget.filename}"`, { variant: "success" });
       } else {
-        showMessage("Failed to delete file", { variant: "error" });
+        showMessage("Couldn't remove that file right now.", { variant: "error" });
       }
     } catch (e) {
-      showMessage("Delete failed", { variant: "error" });
-      console.error(e);
+      showMessage(toUserError(e, "Couldn't remove that file right now."), { variant: "error" });
     } finally {
       setDeleteBusy(false);
       setDeleteTarget(null);
@@ -156,27 +153,24 @@ export function useContextManager() {
 
   const handleEdit = async (newFilename: string) => {
     if (!editTarget) return;
+    loadSeqRef.current += 1;
     setEditBusy(true);
 
     let finalName = newFilename;
-    const oldExt = editTarget.filename.includes('.') ? editTarget.filename.split('.').pop() : null;
+    const oldExt = editTarget.filename.includes(".") ? editTarget.filename.split(".").pop() : null;
     if (oldExt && !finalName.endsWith(`.${oldExt}`)) {
       finalName = `${finalName}.${oldExt}`;
     }
 
     try {
-      const token = await getAuthToken();
-      const res = await fetch(`${BACKEND_URL}/context/rename_file`, {
+      const res = await authFetch("/context/rename_file", {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "Authorization": `Bearer ${token}`
-        },
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           meeting_id: editTarget.meeting_id,
           old_filename: editTarget.filename,
-          new_filename: finalName
-        })
+          new_filename: finalName,
+        }),
       });
       if (res.ok) {
         await load();
@@ -184,12 +178,12 @@ export function useContextManager() {
         showMessage(`Renamed to "${finalName}"`, { variant: "success" });
       } else {
         const errData = await res.json().catch(() => ({}));
-        const msg = errData?.detail || `Rename failed (${res.status})`;
-        showMessage(msg, { variant: "error" });
+        showMessage(toUserError({ status: res.status, detail: errData?.detail }, "Couldn't rename that file right now."), {
+          variant: "error",
+        });
       }
     } catch (e) {
-      showMessage("Network error during rename", { variant: "error" });
-      console.error(e);
+      showMessage(toUserError(e, "Couldn't rename that file right now."), { variant: "error" });
     } finally {
       setEditBusy(false);
     }
@@ -198,30 +192,24 @@ export function useContextManager() {
   const handleUpload = async (uploadFiles: File[]) => {
     setUploadBusy(true);
     try {
-      const token = await getAuthToken();
-      const uploadPromises = uploadFiles.map(file => {
-        const formData = new FormData();
-        formData.append("file", file);
-        formData.append("meeting_id", "global");
-        return fetch(`${BACKEND_URL}/context/upload`, {
-          method: "POST",
-          headers: { "Authorization": `Bearer ${token}` },
-          body: formData
-        });
-      });
-
-      const results = await Promise.all(uploadPromises);
-      const failed = results.filter(r => !r.ok);
+      const results = await Promise.allSettled(
+        uploadFiles.map((file) => {
+          const formData = new FormData();
+          formData.append("file", file);
+          formData.append("meeting_id", "global");
+          return authFetch("/context/upload", { method: "POST", body: formData });
+        })
+      );
+      const failedCount = results.filter((r) => r.status === "rejected" || !r.value.ok).length;
       await load();
-      if (failed.length > 0) {
-        showMessage(`${failed.length} file(s) failed to upload`, { variant: "error" });
+      if (failedCount > 0) {
+        showMessage(`${failedCount} file(s) couldn't be uploaded.`, { variant: "error" });
       } else {
-        showMessage(`${uploadFiles.length} file(s) uploaded successfully`, { variant: "success" });
+        showMessage(`${uploadFiles.length} file(s) uploaded`, { variant: "success" });
         setShowUpload(false);
       }
     } catch (e) {
-      showMessage("Upload failed", { variant: "error" });
-      console.error(e);
+      showMessage(toUserError(e, "Couldn't upload files right now."), { variant: "error" });
     } finally {
       setUploadBusy(false);
     }

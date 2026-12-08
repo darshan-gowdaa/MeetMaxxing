@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useCallback, useMemo } from "react";
+import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import {
   RiSparklingFill,
   RiKey2Fill,
@@ -8,19 +8,15 @@ import {
   RiAddLine,
   RiCpuLine,
   RiRefreshLine,
+  RiErrorWarningLine,
 } from "@remixicon/react";
-import { ApiKey } from "../../types";
-import { BACKEND_URL } from "@/lib/api";
+import { ApiKey, DiscoveredModel } from "../../types";
+import { authFetch } from "@/lib/api";
+import { broadcastExtensionKeySync, toUserError } from "@/lib/errors";
 import { useAuth } from "@/lib/auth-context";
 import { useSnackbar } from "@/components/providers/SnackbarProvider";
 import { M3Select } from "@/components/atoms/M3Select";
 import { Md3LoadingIndicator } from "@/components/atoms/Md3Loading";
-
-export interface LiveModel {
-  id: string;
-  name: string;
-  context_window?: number;
-}
 
 const PROVIDER_NAMES: Record<string, string> = {
   google: "Google Gemini",
@@ -32,13 +28,6 @@ const PROVIDER_NAMES: Record<string, string> = {
   openrouter: "OpenRouter",
   perplexity: "Perplexity",
 };
-
-const GOOGLE_FALLBACK_MODELS: LiveModel[] = [
-  { id: "gemini-2.5-flash", name: "Gemini 2.5 Flash", context_window: 1_048_576 },
-  { id: "gemini-2.5-pro", name: "Gemini 2.5 Pro", context_window: 1_048_576 },
-  { id: "gemini-2.0-flash", name: "Gemini 2.0 Flash", context_window: 1_048_576 },
-  { id: "gemini-1.5-flash", name: "Gemini 1.5 Flash", context_window: 1_048_576 },
-];
 
 const ALL_SUPPORTED_PROVIDERS = [
   "google",
@@ -71,19 +60,23 @@ export function ModelSelection({
   onAddKey?: () => void;
 }) {
   const { session } = useAuth();
-  const token = session?.access_token;
+  const userId = session?.user?.id || null;
   const { showMessage } = useSnackbar();
-  const API_URL = BACKEND_URL;
 
   const [mode, setMode] = useState<"manual" | "smart">("manual");
   const [modelId, setModelId] = useState("");
   const [selectedProvider, setSelectedProvider] = useState<string>("");
 
-  // Live models fetched strictly from each provider's API endpoint
-  const [dynamicModels, setDynamicModels] = useState<Record<string, LiveModel[]>>({});
+  const [dynamicModels, setDynamicModels] = useState<Record<string, DiscoveredModel[]>>({});
   const [loadingModels, setLoadingModels] = useState(false);
+  const [modelFetchError, setModelFetchError] = useState<string>("");
 
-  // Pick initial connected provider when keys load and nothing is chosen yet
+  const modelsAbortRef = useRef<AbortController | null>(null);
+  const modelsReqSeqRef = useRef(0);
+  const keysRef = useRef(keys);
+  keysRef.current = keys;
+
+  // Pick initial connected provider once when keys arrive
   useEffect(() => {
     if (selectedProvider) return;
     const active = keys.find((k) => k.status !== "invalid");
@@ -96,23 +89,18 @@ export function ModelSelection({
     }
   }, [keys, selectedProvider]);
 
-  // Fetch saved user preferences when auth token is available
+  // Fetch saved preferences once per signed-in user (never overwrite tab on key list refresh)
   useEffect(() => {
-    if (!token) return;
-    fetch(`${API_URL}/api-keys/model-preferences`, {
-      headers: { Authorization: `Bearer ${token}` },
-    })
-      .then((res) => {
-        if (!res.ok) throw new Error("Failed to fetch model preferences");
-        return res.json();
-      })
+    if (!userId) return;
+    const ctrl = new AbortController();
+    authFetch("/api-keys/model-preferences", { signal: ctrl.signal })
+      .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
+        if (!data || ctrl.signal.aborted) return;
         setMode(data.mode || "manual");
-        if (data.model_id) {
-          setModelId(data.model_id);
-        }
+        if (data.model_id) setModelId(data.model_id);
         const matchedKey = data.provider_credential_id
-          ? keys.find((k) => k.id === data.provider_credential_id)
+          ? keysRef.current.find((k) => k.id === data.provider_credential_id)
           : null;
         if (matchedKey?.provider_id) {
           setSelectedProvider(matchedKey.provider_id);
@@ -125,102 +113,100 @@ export function ModelSelection({
         }
       })
       .catch(() => {});
-  }, [token, API_URL, keys]);
+    return () => ctrl.abort();
+  }, [userId]);
 
-  // Dynamic model fetching strictly from GET /api-keys/{provider_id}/models
+  // Fetch + ping live callable models ranked by intelligence for the active provider
   const fetchProviderModels = useCallback(
-    async (providerId: string) => {
-      if (!token || !providerId) return;
-      const hasKey = keys.some(
+    async (providerId: string, refresh = false) => {
+      if (!userId || !providerId) return;
+      const hasKey = keysRef.current.some(
         (k) => k.provider_id === providerId && k.status !== "invalid"
       );
-      if (!hasKey) return;
+      if (!hasKey) {
+        setModelFetchError("");
+        return;
+      }
+
+      modelsAbortRef.current?.abort();
+      const ctrl = new AbortController();
+      modelsAbortRef.current = ctrl;
+      const seq = ++modelsReqSeqRef.current;
 
       setLoadingModels(true);
+      setModelFetchError("");
       try {
-        const res = await fetch(`${API_URL}/api-keys/${providerId}/models`, {
-          headers: { Authorization: `Bearer ${token}` },
+        const qs = refresh ? "?verify=true&refresh=true" : "?verify=true";
+        const res = await authFetch(`/api-keys/${providerId}/models${qs}`, {
+          signal: ctrl.signal,
         });
+        if (ctrl.signal.aborted || seq !== modelsReqSeqRef.current) return;
         const data = await res.json().catch(() => ({}));
         if (!res.ok) {
           throw new Error(
-            data.detail || `Failed to fetch live models (HTTP ${res.status})`
+            toUserError(
+              { status: res.status, detail: data.detail },
+              "Couldn't test available models right now."
+            )
           );
         }
-        const rawList = Array.isArray(data)
-          ? data
-          : data.models || data.available_models || data.data || [];
-        const parsed: LiveModel[] = rawList
-          .map((item: unknown): LiveModel | null => {
+        const rawList = Array.isArray(data) ? data : data.models || [];
+        const parsed: DiscoveredModel[] = rawList
+          .map((item: unknown): DiscoveredModel | null => {
             if (typeof item === "string") {
               return item ? { id: item, name: item } : null;
             }
             if (item && typeof item === "object") {
-              const obj = item as {
-                id?: string;
-                name?: string;
-                context_window?: number;
-              };
+              const obj = item as DiscoveredModel;
               const id = (obj.id || obj.name || "").trim();
               if (!id) return null;
               return {
+                ...obj,
                 id,
                 name: (obj.name || id).trim(),
-                context_window:
-                  typeof obj.context_window === "number"
-                    ? obj.context_window
-                    : undefined,
               };
             }
             return null;
           })
-          .filter((m: LiveModel | null): m is LiveModel => Boolean(m));
+          .filter((m: DiscoveredModel | null): m is DiscoveredModel => Boolean(m));
 
         setDynamicModels((prev) => ({ ...prev, [providerId]: parsed }));
-      } catch (err: unknown) {
-        const msg =
-          err instanceof Error
-            ? err.message
-            : "Could not reach provider models endpoint";
-        if (
-          providerId === "google" &&
-          msg.toLowerCase().includes("location is not supported")
-        ) {
-          setDynamicModels((prev) => ({
-            ...prev,
-            google: GOOGLE_FALLBACK_MODELS,
-          }));
-          showMessage(
-            "Using standard Gemini models (API server region cannot query Google models list directly).",
-            { variant: "default" }
+        if (parsed.length === 0) {
+          setModelFetchError(
+            "No working models responded to the connection test for this key."
           );
-          return;
         }
+      } catch (err: unknown) {
+        if (ctrl.signal.aborted || seq !== modelsReqSeqRef.current) return;
+        const msg = toUserError(
+          err,
+          "Couldn't verify live models from this provider right now."
+        );
+        setModelFetchError(msg);
         showMessage(msg, {
           variant: "error",
           action: {
             label: "Retry",
-            onClick: () => fetchProviderModels(providerId),
+            onClick: () => void fetchProviderModels(providerId, true),
           },
         });
-        setDynamicModels((prev) => {
-          const next = { ...prev };
-          delete next[providerId];
-          return next;
-        });
       } finally {
-        setLoadingModels(false);
+        if (seq === modelsReqSeqRef.current && !ctrl.signal.aborted) {
+          setLoadingModels(false);
+        }
       }
     },
-    [token, keys, API_URL, showMessage]
+    [userId, showMessage]
   );
 
-  // Trigger live model fetch whenever selectedProvider or keys change
   useEffect(() => {
-    if (selectedProvider && token) {
-      fetchProviderModels(selectedProvider);
+    if (selectedProvider && userId) {
+      void fetchProviderModels(selectedProvider);
     }
-  }, [selectedProvider, token, fetchProviderModels]);
+    return () => {
+      modelsAbortRef.current?.abort();
+    };
+  }, [selectedProvider, userId, keys, fetchProviderModels]);
 
   const activeKeyForSelectedProvider = useMemo(
     () =>
@@ -235,38 +221,49 @@ export function ModelSelection({
     [keys, selectedProvider]
   );
 
-  // Save model selection preferences back to backend
+  const hasAnyUsableKey = useMemo(
+    () => keys.some((k) => k.status !== "invalid"),
+    [keys]
+  );
+
+  // Persist routing preference & notify browser extension instantaneously
   const updatePrefs = async (updates: {
     mode?: "manual" | "smart";
     model_id?: string;
     provider_credential_id?: string | null;
   }) => {
+    const prevMode = mode;
+    const prevModelId = modelId;
     if (updates.mode) setMode(updates.mode);
     if (updates.model_id !== undefined) setModelId(updates.model_id);
 
-    if (!token) return;
+    if (!userId) return;
     try {
-      const res = await fetch(`${API_URL}/api-keys/model-preferences`, {
+      const res = await authFetch("/api-keys/model-preferences", {
         method: "PATCH",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
-        },
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify(updates),
       });
       if (res.ok) {
+        broadcastExtensionKeySync({ action: "preferences_updated", ...updates });
         showMessage("Preferences saved", { variant: "success" });
       } else {
+        setMode(prevMode);
+        setModelId(prevModelId);
         const err = await res.json().catch(() => ({}));
-        showMessage(err.detail || "Failed to save preferences", { variant: "error" });
+        showMessage(
+          toUserError({ status: res.status, detail: err.detail }, "Couldn't save your preference."),
+          { variant: "error" }
+        );
       }
-    } catch {
-      showMessage("Failed to save preferences", { variant: "error" });
+    } catch (e) {
+      setMode(prevMode);
+      setModelId(prevModelId);
+      showMessage(toUserError(e, "Couldn't save your preference."), { variant: "error" });
     }
   };
 
   const isSmart = mode === "smart";
-  const hasKeys = keys.length > 0;
   const hasKeyForSelectedProvider = Boolean(activeKeyForSelectedProvider);
 
   const availableModelsForProvider = useMemo(
@@ -281,12 +278,11 @@ export function ModelSelection({
 
   return (
     <section className="relative z-20 bg-surface-container/35 border border-border/80 rounded-[32px] p-6 sm:p-8 shadow-sm backdrop-blur-sm transition-all duration-300">
-      {/* clipped ambient glow wrapper so dropdowns inside section are never clipped */}
       <div className="absolute inset-0 rounded-[32px] overflow-hidden pointer-events-none">
         <div className="absolute -top-16 -right-16 w-52 h-52 bg-primary/10 rounded-full blur-[60px]" />
       </div>
 
-      {/* header bar with title and active status chip */}
+      {/* Header bar */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6 relative z-10">
         <div className="flex items-center gap-3">
           <div className="w-10 h-10 rounded-[18px] bg-primary-container/40 text-primary flex items-center justify-center shrink-0 shadow-xs">
@@ -294,33 +290,37 @@ export function ModelSelection({
           </div>
           <div>
             <h2 className="text-xl sm:text-2xl font-bold text-text tracking-tight leading-snug">
-              Intelligence &amp; Routing
+              AI Routing &amp; Models
             </h2>
             <p className="text-[13px] sm:text-[14px] text-text-muted">
-              Configure how AI models power live meetings and queries.
+              Choose standard automatic routing or connect your own provider key.
             </p>
           </div>
         </div>
 
-        {/* tonal status chip showing current active engine */}
         <div className="shrink-0 self-start sm:self-auto">
           {isSmart ? (
             <div className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-bold bg-primary-container text-on-primary-container border border-primary/25 shadow-xs transition-all">
               <RiSparklingFill className="w-3.5 h-3.5" />
               <span>Active: MeetMaxxing AI</span>
             </div>
+          ) : !hasAnyUsableKey ? (
+            <div className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-bold bg-risk-container text-on-risk-container border border-risk/30 shadow-xs transition-all">
+              <RiErrorWarningLine className="w-3.5 h-3.5" />
+              <span>Key Needed</span>
+            </div>
           ) : (
             <div className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-bold bg-warning-container text-on-warning-container border border-warning/30 shadow-xs transition-all">
               <RiKey2Fill className="w-3.5 h-3.5" />
-              <span className="truncate max-w-[180px]">
-                Active: {modelId ? `BYOK (${modelId})` : "BYOK"}
+              <span className="truncate max-w-[190px]">
+                Active: {modelId ? `Custom (${activeModel?.name || modelId})` : "Custom Key"}
               </span>
             </div>
           )}
         </div>
       </div>
 
-      {/* segmented routing mode selection cards */}
+      {/* Mode cards */}
       <div className="flex flex-col gap-3 relative z-10 mb-6">
         <label className="text-[11px] font-bold uppercase tracking-wider text-text-muted">
           Routing Mode
@@ -330,10 +330,9 @@ export function ModelSelection({
           role="radiogroup"
           aria-label="Routing Mode"
         >
-          {/* app default option */}
           <button
             type="button"
-            onClick={() => updatePrefs({ mode: "smart" })}
+            onClick={() => void updatePrefs({ mode: "smart" })}
             className={`relative flex items-start gap-4 p-4 sm:p-5 rounded-[24px] border-2 text-left cursor-pointer transition-all duration-300 active:scale-[0.98] ${
               isSmart
                 ? "bg-primary-container/20 border-primary text-text shadow-sm ring-2 ring-primary/20"
@@ -351,13 +350,13 @@ export function ModelSelection({
             </div>
             <div className="flex-1 min-w-0 pr-6">
               <div className="flex items-center gap-2 mb-1">
-                <span className="font-bold text-[15px] text-text">App default</span>
+                <span className="font-bold text-[15px] text-text">Automatic</span>
                 <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-primary-container/60 text-on-primary-container uppercase tracking-wide">
-                  Zero Config
+                  Zero Setup
                 </span>
               </div>
               <p className="text-[13px] text-text-muted leading-relaxed">
-                Automated multi-model failover cluster. No keys needed.
+                Uses MeetMaxxing&apos;s built-in multi-model failover automatically.
               </p>
             </div>
             <div
@@ -369,10 +368,9 @@ export function ModelSelection({
             </div>
           </button>
 
-          {/* user byok option */}
           <button
             type="button"
-            onClick={() => updatePrefs({ mode: "manual" })}
+            onClick={() => void updatePrefs({ mode: "manual" })}
             className={`relative flex items-start gap-4 p-4 sm:p-5 rounded-[24px] border-2 text-left cursor-pointer transition-all duration-300 active:scale-[0.98] ${
               !isSmart
                 ? "bg-warning-container/30 border-warning text-text shadow-sm ring-2 ring-warning/20"
@@ -390,13 +388,13 @@ export function ModelSelection({
             </div>
             <div className="flex-1 min-w-0 pr-6">
               <div className="flex items-center gap-2 mb-1">
-                <span className="font-bold text-[15px] text-text">Use my keys (BYOK)</span>
+                <span className="font-bold text-[15px] text-text">Use my own key</span>
                 <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-warning-container text-on-warning-container uppercase tracking-wide">
                   Custom
                 </span>
               </div>
               <p className="text-[13px] text-text-muted leading-relaxed">
-                Direct inference via your connected providers with encrypted keys.
+                Route requests directly through your own encrypted provider keys.
               </p>
             </div>
             <div
@@ -410,7 +408,7 @@ export function ModelSelection({
         </div>
       </div>
 
-      {/* conditional active model selector or smart mode note */}
+      {/* Model selection or M3 missing-key prompt */}
       <div className="relative z-10 pt-4 border-t border-border/60">
         {isSmart ? (
           <div className="flex items-center gap-3.5 p-4 rounded-[22px] bg-primary-container/20 border border-primary/20 text-text transition-all">
@@ -418,31 +416,46 @@ export function ModelSelection({
               <RiInformationLine className="w-4 h-4" />
             </div>
             <p className="text-[13px] text-text leading-relaxed">
-              Standard models are automatically routed by MeetMaxxing with failover. To route
-              queries directly through your own model choice, switch to{" "}
-              <strong className="font-semibold text-primary">Use my keys</strong>.
+              MeetMaxxing automatically selects healthy models with failover. To run on your own
+              account and pick a specific model, switch to{" "}
+              <strong className="font-semibold text-primary">Use my own key</strong>.
             </p>
           </div>
-        ) : !hasKeys ? (
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 sm:p-5 rounded-[22px] bg-warning-container/30 border border-warning/30 text-text transition-all">
-            <div className="flex items-center gap-3">
-              <div className="w-8 h-8 rounded-full bg-warning-container text-warning flex items-center justify-center shrink-0">
-                <RiInformationLine className="w-4 h-4" />
+        ) : !hasAnyUsableKey ? (
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-5 rounded-[24px] bg-warning-container/40 border border-warning/40 text-text transition-all">
+            <div className="flex items-start gap-3">
+              <div className="w-9 h-9 rounded-2xl bg-warning/20 text-warning flex items-center justify-center shrink-0 mt-0.5">
+                <RiErrorWarningLine className="w-5 h-5" />
               </div>
               <div className="text-[13px] leading-relaxed">
-                <span className="font-bold text-text">No API keys connected.</span> Connect an API
-                provider key below to fetch available models and configure BYOK routing.
+                <p className="font-bold text-text mb-0.5">
+                  Action needed: Configure a provider key
+                </p>
+                <p className="text-text-muted">
+                  Custom key routing is active, but no working key is connected yet. Add a key
+                  below or switch back to Automatic routing so your meetings continue without
+                  interruption.
+                </p>
               </div>
             </div>
-            {onAddKey && (
+            <div className="flex items-center gap-2 shrink-0 flex-wrap">
               <button
                 type="button"
-                onClick={onAddKey}
-                className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-full bg-warning hover:brightness-110 text-on-warning text-xs font-bold transition-all shrink-0 active:scale-[0.98]"
+                onClick={() => void updatePrefs({ mode: "smart" })}
+                className="inline-flex items-center justify-center px-4 py-2 rounded-full border border-border bg-surface hover:bg-surface-container text-text text-xs font-semibold transition-all active:scale-[0.98]"
               >
-                <RiAddLine className="w-4 h-4" /> Connect Key
+                Use Automatic
               </button>
-            )}
+              {onAddKey && (
+                <button
+                  type="button"
+                  onClick={onAddKey}
+                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-full bg-warning hover:brightness-110 text-on-warning text-xs font-bold transition-all active:scale-[0.98]"
+                >
+                  <RiAddLine className="w-4 h-4" /> Configure Key
+                </button>
+              )}
+            </div>
           </div>
         ) : (
           <div className="flex flex-col gap-4">
@@ -491,59 +504,74 @@ export function ModelSelection({
             </div>
 
             {!hasKeyForSelectedProvider ? (
-              <div className="flex items-center justify-between gap-3 p-3.5 rounded-2xl bg-surface2/60 border border-border/80 text-xs">
-                <div className="flex items-center gap-2 text-text-muted">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 rounded-[22px] bg-surface2/60 border border-border/80 text-xs">
+                <div className="flex items-center gap-2.5 text-text-muted">
                   <RiInformationLine className="w-4 h-4 text-warning shrink-0" />
                   <span>
-                    No active key connected for{" "}
-                    <strong>{PROVIDER_NAMES[selectedProvider] || selectedProvider}</strong>. Connect
-                    a key below to fetch available models from this endpoint.
+                    No working key configured for{" "}
+                    <strong>{PROVIDER_NAMES[selectedProvider] || selectedProvider}</strong>. Add a
+                    key below to test and rank available models.
                   </span>
                 </div>
                 {onAddKey && (
                   <button
                     type="button"
                     onClick={onAddKey}
-                    className="inline-flex items-center gap-1 text-xs font-bold text-primary hover:underline shrink-0"
+                    className="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-full bg-primary-container text-on-primary-container text-xs font-bold hover:brightness-105 shrink-0"
                   >
-                    Connect key
+                    <RiAddLine className="w-3.5 h-3.5" /> Configure key
                   </button>
                 )}
               </div>
             ) : (
               <>
                 {loadingModels && (
-                  <div className="flex items-center gap-2 p-3 rounded-2xl bg-surface2/40 border border-border/40 text-xs text-text-muted">
+                  <div className="flex items-center gap-2.5 p-3 rounded-2xl bg-surface2/40 border border-border/40 text-xs text-text-muted">
                     <Md3LoadingIndicator size="sm" className="text-primary" />
                     <span>
-                      Fetching available models from{" "}
-                      {PROVIDER_NAMES[selectedProvider] || selectedProvider} endpoint...
+                      Pinging live {PROVIDER_NAMES[selectedProvider] || selectedProvider} models and
+                      sorting by intelligence...
                     </span>
                   </div>
                 )}
 
-                {/* Model select dropdown */}
+                {modelFetchError && !loadingModels && (
+                  <div className="flex items-center justify-between gap-3 p-3.5 rounded-2xl bg-risk-container/40 border border-risk/30 text-xs text-text">
+                    <span>{modelFetchError}</span>
+                    {onAddKey && (
+                      <button
+                        type="button"
+                        onClick={onAddKey}
+                        className="text-xs font-bold text-primary hover:underline shrink-0"
+                      >
+                        Re-verify key
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {/* Model dropdown sorted highest intelligence first */}
                 <div className="flex flex-col gap-1.5">
                   <div className="flex items-center justify-between max-w-xl">
                     <label
                       htmlFor="model-select"
                       className="text-[11px] font-bold uppercase tracking-wider text-text-muted"
                     >
-                      Preferred Model (BYOK)
+                      Preferred Model (Ranked by Intelligence)
                     </label>
                     <button
                       type="button"
-                      onClick={() => fetchProviderModels(selectedProvider)}
+                      onClick={() => void fetchProviderModels(selectedProvider, true)}
                       disabled={loadingModels}
                       className="inline-flex items-center gap-1 text-[11px] font-semibold text-primary hover:underline disabled:opacity-50"
-                      title="Refresh models from provider API"
+                      title="Ping all available models to verify working ones"
                     >
                       {loadingModels ? (
                         <Md3LoadingIndicator size="xs" className="text-primary" />
                       ) : (
                         <RiRefreshLine className="w-3.5 h-3.5" />
                       )}
-                      <span>Refresh</span>
+                      <span>Ping &amp; Refresh</span>
                     </button>
                   </div>
 
@@ -553,24 +581,27 @@ export function ModelSelection({
                       value={modelId}
                       disabled={loadingModels || availableModelsForProvider.length === 0}
                       onChange={(val) =>
-                        updatePrefs({
+                        void updatePrefs({
                           model_id: String(val),
                           provider_credential_id: activeKeyForSelectedProvider?.id || null,
                         })
                       }
                       placeholder={
                         loadingModels
-                          ? "Loading models..."
+                          ? "Pinging models..."
                           : availableModelsForProvider.length === 0
-                          ? "No models returned by endpoint"
-                          : "Choose an available model"
+                          ? "No verified working models"
+                          : "Choose a verified model"
                       }
                       leadingIcon={RiCpuLine}
                       options={availableModelsForProvider.map((m) => {
                         const ctx = formatContextWindow(m.context_window);
+                        const lat = typeof m.latency_ms === "number" ? `${m.latency_ms}ms` : null;
                         const descParts = [
+                          m.intelligence_tier || null,
                           m.name !== m.id ? m.id : null,
                           ctx,
+                          lat,
                         ].filter(Boolean);
                         return {
                           value: m.id,
@@ -582,15 +613,24 @@ export function ModelSelection({
                   </div>
                 </div>
 
-                {/* Real endpoint metadata for currently active model */}
                 {(activeModel || modelId) && (
                   <div className="flex flex-wrap items-center gap-2 pt-1 text-xs">
                     <span className="px-2.5 py-1 rounded-full bg-surface-container-highest border border-border/80 font-mono text-[11px] text-text">
                       {activeModel?.id || modelId}
                     </span>
+                    {activeModel?.intelligence_tier && (
+                      <span className="px-2.5 py-1 rounded-full bg-tertiary-container text-on-tertiary-container text-[11px] font-semibold">
+                        {activeModel.intelligence_tier}
+                      </span>
+                    )}
                     {activeModel?.context_window && (
                       <span className="px-2.5 py-1 rounded-full bg-primary/10 border border-primary/20 text-[11px] font-semibold text-primary">
                         {formatContextWindow(activeModel.context_window)}
+                      </span>
+                    )}
+                    {typeof activeModel?.latency_ms === "number" && (
+                      <span className="px-2.5 py-1 rounded-full bg-success/10 border border-success/20 text-[11px] font-semibold text-success">
+                        {activeModel.latency_ms} ms
                       </span>
                     )}
                   </div>

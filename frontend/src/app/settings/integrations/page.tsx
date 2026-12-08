@@ -161,10 +161,13 @@ export default function IntegrationsPage() {
 
       if (calStatus === "connected") {
         showMessage("Google Calendar connected and synced.", { variant: "success" });
-        fetchCalendarStatus();
         window.history.replaceState({}, "", window.location.pathname);
       } else if (calError) {
-        showMessage(`Calendar connection failed: ${decodeURIComponent(calError)}`, { variant: "error" });
+        const msg =
+          calError === "access_denied"
+            ? "Google Calendar permission was canceled."
+            : "Couldn't connect Google Calendar right now. Please try again.";
+        showMessage(msg, { variant: "error" });
         window.history.replaceState({}, "", window.location.pathname);
       }
     }
@@ -180,15 +183,15 @@ export default function IntegrationsPage() {
     setNotionDbId(storedNotionDb);
 
     // Also check backend settings
+    const ctrl = new AbortController();
     if (token) {
       fetch(`${API_URL}/api/settings/`, {
-        headers: { Authorization: `Bearer ${token}` }
+        headers: { Authorization: `Bearer ${token}` },
+        signal: ctrl.signal,
       })
-        .then(res => {
-          if (!res.ok) throw new Error("Failed to fetch settings");
-          return res.json();
-        })
+        .then(res => (res.ok ? res.json() : null))
         .then(data => {
+          if (!data || ctrl.signal.aborted) return;
           const intg = data.integrations || data.notifications?.integrations || {};
           if (intg.zoom_webhook) setZoomWebhook(intg.zoom_webhook);
           if (intg.slack_webhook) setSlackWebhook(intg.slack_webhook);
@@ -198,6 +201,7 @@ export default function IntegrationsPage() {
         })
         .catch(() => {});
     }
+    return () => ctrl.abort();
   }, [token, fetchCalendarStatus, showMessage]);
 
   const handleConnectCalendar = async () => {
@@ -228,10 +232,9 @@ export default function IntegrationsPage() {
           return;
         }
       }
-      const err = await res.json().catch(() => ({ detail: "Failed to generate auth URL" }));
-      showMessage(err.detail || "Google OAuth not configured on backend", { variant: "error" });
+      showMessage("Google Calendar connection is unavailable right now.", { variant: "error" });
     } catch {
-      showMessage("Failed to connect Google Calendar", { variant: "error" });
+      showMessage("Couldn't connect Google Calendar right now.", { variant: "error" });
     } finally {
       setCalendarActionLoading(false);
     }
@@ -292,27 +295,28 @@ export default function IntegrationsPage() {
           body: JSON.stringify({ integrations: payload }),
         });
         if (!res.ok) {
-          const err = await res.json().catch(() => ({}));
-          showMessage(err.detail || "Failed to save integration setting", { variant: "error" });
-          return;
+          showMessage("Couldn't save integration setting right now.", { variant: "error" });
+          return false;
         }
       }
       showMessage(successMsg, { variant: "success" });
+      return true;
     } catch {
-      showMessage("Network error saving integration setting", { variant: "error" });
+      showMessage("Couldn't save integration setting right now.", { variant: "error" });
+      return false;
     } finally {
       setBusy(false);
     }
   };
 
   const handleSaveZoom = async () => {
-    localStorage.setItem("meetmaxxing_zoom_webhook", zoomWebhook);
-    await patchIntegration({ zoom_webhook: zoomWebhook }, "Zoom settings saved", setZoomSaving);
+    const ok = await patchIntegration({ zoom_webhook: zoomWebhook }, "Zoom settings saved", setZoomSaving);
+    if (ok) localStorage.setItem("meetmaxxing_zoom_webhook", zoomWebhook);
   };
 
   const handleSaveSlack = async () => {
-    localStorage.setItem("meetmaxxing_slack_webhook", slackWebhook);
-    await patchIntegration({ slack_webhook: slackWebhook }, "Slack webhook saved", setSlackSaving);
+    const ok = await patchIntegration({ slack_webhook: slackWebhook }, "Slack webhook saved", setSlackSaving);
+    if (ok) localStorage.setItem("meetmaxxing_slack_webhook", slackWebhook);
   };
 
   const handleTestSlack = async () => {
@@ -343,13 +347,15 @@ export default function IntegrationsPage() {
   };
 
   const handleSaveNotion = async () => {
-    localStorage.setItem("meetmaxxing_notion_key", notionApiKey);
-    localStorage.setItem("meetmaxxing_notion_db", notionDbId);
-    await patchIntegration(
+    const ok = await patchIntegration(
       { notion_api_key: notionApiKey, notion_db_id: notionDbId },
       "Notion credentials saved",
       setNotionSaving
     );
+    if (ok) {
+      localStorage.setItem("meetmaxxing_notion_key", notionApiKey);
+      localStorage.setItem("meetmaxxing_notion_db", notionDbId);
+    }
   };
 
   return (

@@ -64,7 +64,9 @@ export default function MemoryPage() {
             value={query}
             autoFocus
             onChange={(e) => setQuery(e.target.value)}
-            onKeyDown={(e) => { if (e.key === "Enter") handleQuery(); }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !loading && query.trim()) handleQuery();
+            }}
             className="w-full h-14 bg-surface2 border border-border rounded-2xl pl-11 pr-32 text-[14px] text-text placeholder:text-text-muted focus:outline-none focus:border-primary spring-colors shadow-sm"
           />
           {query && (

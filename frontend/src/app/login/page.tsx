@@ -29,9 +29,11 @@ export default function LoginPage() {
     if (urlMode === "signup" || urlMode === "forgot") setMode(urlMode as Mode);
     const urlError = params.get("error") || params.get("error_description");
     if (urlError) {
-      showMessage(urlError === "auth_failed" ? "Authentication failed. Please try again." : urlError, {
-        variant: "error",
-      });
+      const safeMsg =
+        urlError === "access_denied"
+          ? "Sign-in was canceled."
+          : "Authentication couldn't be completed. Please try again.";
+      showMessage(safeMsg, { variant: "error" });
     }
   }, [showMessage]);
 
@@ -48,9 +50,12 @@ export default function LoginPage() {
         provider: "google",
         options: { redirectTo: `${currentOrigin}/auth/callback?next=${encodeURIComponent(next)}` },
       });
-      if (error) { showMessage(error.message, { variant: "error" }); setLoading(false); }
-    } catch (err: unknown) {
-      showMessage((err as Error)?.message || "Google sign in failed", { variant: "error" });
+      if (error) {
+        showMessage("Google sign-in couldn't be started. Please try again.", { variant: "error" });
+        setLoading(false);
+      }
+    } catch {
+      showMessage("Google sign-in couldn't be started. Please try again.", { variant: "error" });
       setLoading(false);
     }
   };
@@ -62,7 +67,16 @@ export default function LoginPage() {
       const currentOrigin = getCurrentOrigin();
       if (mode === "signin") {
         const { error } = await supabase.auth.signInWithPassword({ email, password });
-        if (error) showMessage(error.message, { variant: "error" }); else router.push(next);
+        if (error) {
+          showMessage(
+            error.message.toLowerCase().includes("invalid login")
+              ? "Incorrect email or password."
+              : "Couldn't sign in right now. Please try again.",
+            { variant: "error" }
+          );
+        } else {
+          router.push(next);
+        }
       } else if (mode === "signup") {
         if (name.trim().length < 2) {
           showMessage("Display name must be at least 2 characters.", { variant: "error" });
@@ -72,21 +86,33 @@ export default function LoginPage() {
           showMessage("Please meet all password requirements.", { variant: "error" });
           return;
         }
-        const { data, error } = await supabase.auth.signUp({ 
-          email, password, options: { 
+        const { data, error } = await supabase.auth.signUp({
+          email,
+          password,
+          options: {
             data: { name: name.trim() },
-            emailRedirectTo: `${currentOrigin}/auth/callback?next=${encodeURIComponent(next)}` 
-          }
+            emailRedirectTo: `${currentOrigin}/auth/callback?next=${encodeURIComponent(next)}`,
+          },
         });
-        if (error) showMessage(error.message, { variant: "error" });
-        else if (data?.session) router.push(next);
-        else showMessage("Check your email for the confirmation link", { variant: "success" });
+        if (error) {
+          showMessage(
+            error.message.toLowerCase().includes("already")
+              ? "An account with this email already exists."
+              : "Couldn't create your account right now. Please try again.",
+            { variant: "error" }
+          );
+        } else if (data?.session) {
+          router.push(next);
+        } else {
+          showMessage("Check your email for the confirmation link", { variant: "success" });
+        }
       } else if (mode === "forgot") {
         const { error } = await supabase.auth.resetPasswordForEmail(email, { redirectTo: `${currentOrigin}/reset-password` });
-        if (error) showMessage(error.message, { variant: "error" }); else showMessage("Password reset email sent", { variant: "success" });
+        if (error) showMessage("Couldn't send reset email right now. Please try again.", { variant: "error" });
+        else showMessage("Password reset email sent", { variant: "success" });
       }
-    } catch (err: unknown) {
-      showMessage((err as Error)?.message || "Authentication failed. Please try again.", { variant: "error" });
+    } catch {
+      showMessage("Authentication couldn't be completed. Please try again.", { variant: "error" });
     } finally {
       setLoading(false);
     }

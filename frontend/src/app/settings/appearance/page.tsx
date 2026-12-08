@@ -42,13 +42,16 @@ export default function AppearancePage() {
 
   useEffect(() => {
     if (!token) return;
+    const ctrl = new AbortController();
     const fetchSettings = async () => {
       try {
         const res = await fetch(`${API_URL}/api/settings/`, {
-          headers: { Authorization: `Bearer ${token}` }
+          headers: { Authorization: `Bearer ${token}` },
+          signal: ctrl.signal,
         });
-        if (!res.ok) return;
+        if (!res.ok || ctrl.signal.aborted) return;
         const data = await res.json();
+        if (ctrl.signal.aborted) return;
         if (data.theme && ["light", "dark", "system"].includes(data.theme)) {
           setTheme(data.theme);
         }
@@ -69,7 +72,8 @@ export default function AppearancePage() {
         // Silently fall back to local theme
       }
     };
-    fetchSettings();
+    void fetchSettings();
+    return () => ctrl.abort();
   }, [token, setTheme]);
 
   if (!mounted) return null;
@@ -78,17 +82,18 @@ export default function AppearancePage() {
     setTheme(newTheme);
     if (!token) return;
     try {
-      await fetch(`${API_URL}/api/settings/`, {
+      const res = await fetch(`${API_URL}/api/settings/`, {
         method: "PATCH",
-        headers: { 
-          "Content-Type": "application/json", 
-          Authorization: `Bearer ${token}` 
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify({ theme: newTheme })
+        body: JSON.stringify({ theme: newTheme }),
       });
+      if (!res.ok) throw new Error("Save failed");
       showMessage("Theme preference saved", { variant: "success" });
     } catch {
-      showMessage("Failed to save theme preference", { variant: "error" });
+      showMessage("Couldn't save theme preference right now.", { variant: "error" });
     }
   };
 
@@ -101,17 +106,18 @@ export default function AppearancePage() {
       return;
     }
     try {
-      await fetch(`${API_URL}/api/settings/`, {
+      const res = await fetch(`${API_URL}/api/settings/`, {
         method: "PATCH",
-        headers: { 
-          "Content-Type": "application/json", 
-          Authorization: `Bearer ${token}` 
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify({ compact_meeting_cards: val })
+        body: JSON.stringify({ compact_meeting_cards: val }),
       });
+      if (!res.ok) throw new Error("Save failed");
       showMessage(val ? "Compact meeting cards enabled" : "Standard meeting cards enabled", { variant: "success" });
     } catch {
-      showMessage("Failed to update display density", { variant: "error" });
+      showMessage("Couldn't save display density right now.", { variant: "error" });
     }
   };
 
@@ -129,17 +135,18 @@ export default function AppearancePage() {
       return;
     }
     try {
-      await fetch(`${API_URL}/api/settings/`, {
+      const res = await fetch(`${API_URL}/api/settings/`, {
         method: "PATCH",
-        headers: { 
-          "Content-Type": "application/json", 
-          Authorization: `Bearer ${token}` 
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify({ high_contrast_mode: val })
+        body: JSON.stringify({ high_contrast_mode: val }),
       });
+      if (!res.ok) throw new Error("Save failed");
       showMessage(val ? "High contrast mode enabled" : "High contrast mode disabled", { variant: "success" });
     } catch {
-      showMessage("Failed to update accessibility settings", { variant: "error" });
+      showMessage("Couldn't save contrast preference right now.", { variant: "error" });
     }
   };
 

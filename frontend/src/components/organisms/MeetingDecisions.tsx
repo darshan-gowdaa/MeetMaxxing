@@ -25,7 +25,7 @@ export default function MeetingDecisions({ decisions }: MeetingDecisionsProps) {
     const text = safeDecisions
       .map((dec, idx) => {
         const d = typeof dec === "string" ? { text: dec, decided_by: "", confidence: "" } : (dec || { text: "", decided_by: "", confidence: "" });
-        const decText = typeof d.text === "string" ? d.text : JSON.stringify(d.text ?? "");
+        const decText = typeof d.text === "string" ? d.text : "";
         const decidedBy = d.decided_by ? ` (Decided by: ${d.decided_by})` : "";
         return `${idx + 1}. ${decText}${decidedBy}`;
       })
@@ -104,7 +104,7 @@ export default function MeetingDecisions({ decisions }: MeetingDecisionsProps) {
               typeof dec === "string"
                 ? { text: dec, decided_by: "", confidence: "" }
                 : (dec || { text: "", decided_by: "", confidence: "" });
-            const text = typeof d.text === "string" ? d.text : JSON.stringify(d.text ?? "");
+            const text = typeof d.text === "string" ? d.text : "";
             const decidedBy = d.decided_by || "Team";
             const confidence = d.confidence || "";
 

@@ -98,34 +98,47 @@ export default function GeneralPreferences() {
     setSettings(readCachedSettings());
   }, []);
 
-  // Sync with backend on mount
+  // Sync with backend on mount without overwriting local edits
   useEffect(() => {
     if (!token) return;
-    fetch(`${API_URL}/api/settings/`, { headers: { Authorization: `Bearer ${token}` } })
-      .then(res => {
-        if (!res.ok) throw new Error("Failed to fetch settings");
-        return res.json();
-      })
-      .then(data => {
-        setSettings(prev => {
+    const ctrl = new AbortController();
+    fetch(`${API_URL}/api/settings/`, {
+      headers: { Authorization: `Bearer ${token}` },
+      signal: ctrl.signal,
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!data || ctrl.signal.aborted) return;
+        setSettings((prev) => {
           const updated: GeneralSettings = {
             language: data.language || prev.language,
             summary_style: data.summary_style || prev.summary_style,
             timezone: data.timezone || prev.timezone,
-            meeting_duration: data.meeting_duration !== undefined ? Number(data.meeting_duration) : prev.meeting_duration,
-            auto_extract_actions: typeof data.auto_extract_actions === 'boolean' ? data.auto_extract_actions : prev.auto_extract_actions,
+            meeting_duration:
+              data.meeting_duration !== undefined
+                ? Number(data.meeting_duration)
+                : prev.meeting_duration,
+            auto_extract_actions:
+              typeof data.auto_extract_actions === "boolean"
+                ? data.auto_extract_actions
+                : prev.auto_extract_actions,
           };
           persistSettingsLocally(updated);
           return updated;
         });
       })
       .catch(() => {});
+    return () => ctrl.abort();
   }, [token]);
 
   const updateSetting = async <K extends keyof GeneralSettings>(key: K, value: GeneralSettings[K], label: string) => {
-    const nextSettings = { ...settings, [key]: value };
-    setSettings(nextSettings);
-    persistSettingsLocally(nextSettings);
+    let previousVal: GeneralSettings[K] | undefined;
+    setSettings((prev) => {
+      previousVal = prev[key];
+      const next = { ...prev, [key]: value };
+      persistSettingsLocally(next);
+      return next;
+    });
 
     if (!token) {
       showMessage(`${label} saved locally`, { variant: "default" });
@@ -137,12 +150,20 @@ export default function GeneralPreferences() {
       const res = await fetch(`${API_URL}/api/settings/`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ [key]: value })
+        body: JSON.stringify({ [key]: value }),
       });
-      if (!res.ok) throw new Error("Failed to save");
+      if (!res.ok) throw new Error("Save failed");
       showMessage(`${label} updated`, { variant: "success" });
     } catch {
-      showMessage(`Failed to save ${label.toLowerCase()} to cloud`, { variant: "error" });
+      if (previousVal !== undefined) {
+        const revert = previousVal;
+        setSettings((prev) => {
+          const next = { ...prev, [key]: revert };
+          persistSettingsLocally(next);
+          return next;
+        });
+      }
+      showMessage(`Couldn't save ${label.toLowerCase()} right now.`, { variant: "error" });
     } finally {
       setSaving(false);
     }
@@ -168,7 +189,7 @@ export default function GeneralPreferences() {
       persistSettingsLocally(DEFAULT_SETTINGS);
       showMessage("Settings reset to defaults", { variant: "success" });
     } catch {
-      showMessage("Failed to reset settings to cloud", { variant: "error" });
+      showMessage("Couldn't reset settings right now.", { variant: "error" });
     } finally {
       setResetting(false);
     }

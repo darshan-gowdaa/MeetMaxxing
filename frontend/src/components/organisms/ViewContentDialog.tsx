@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useState } from"react";
-import { getAuthToken, BACKEND_URL } from"@/lib/api";
+import { useEffect, useState, useRef } from "react";
+import { authFetch } from "@/lib/api";
+import { toUserError } from "@/lib/errors";
 import { createPortal } from"react-dom";
 import { RiCloseLine, RiFileTextLine } from"@remixicon/react";
 import { Md3LoadingIndicator } from"@/components/atoms/Md3Loading";
@@ -21,44 +22,46 @@ export default function ViewContentDialog({
 	 const [content, setContent] = useState("");
 	 const [loading, setLoading] = useState(true);
 	 const { showMessage } = useSnackbar();
+	 const onCloseRef = useRef(onClose);
+	 onCloseRef.current = onClose;
 
 	 useEffect(() => {
-	 // eslint-disable-next-line
 	 setMounted(true);
-	 document.body.style.overflow ="hidden";
- 
- // Fetch content
- const fetchContent = async () => {
- try {
- const token = await getAuthToken();
- const res = await fetch(`${BACKEND_URL}/context/file_content`, {
- method:"POST",
- headers: {
-"Content-Type":"application/json",
-"Authorization": `Bearer ${token}` 
- },
- body: JSON.stringify({ meeting_id: meetingId, filename })
- });
- if (res.ok) {
- const data = await res.json();
- setContent(data.content ||"No content found.");
- } else {
- showMessage("Failed to load file content.", { variant: "error" });
- onClose();
- }
- } catch (e) {
- console.error(e);
- showMessage("Network error loading content.", { variant: "error" });
- onClose();
- } finally {
- setLoading(false);
- }
- };
- 
- fetchContent();
- 
-	 return () => { document.body.style.overflow ="unset"; };
-	 }, [filename, meetingId, onClose, showMessage]);
+	 document.body.style.overflow = "hidden";
+	 const ctrl = new AbortController();
+
+	 const fetchContent = async () => {
+	   try {
+	     const res = await authFetch("/context/file_content", {
+	       method: "POST",
+	       headers: { "Content-Type": "application/json" },
+	       body: JSON.stringify({ meeting_id: meetingId, filename }),
+	       signal: ctrl.signal,
+	     });
+	     if (ctrl.signal.aborted) return;
+	     if (res.ok) {
+	       const data = await res.json();
+	       setContent(data.content || "No content found.");
+	     } else {
+	       showMessage("Couldn't open this document right now.", { variant: "error" });
+	       onCloseRef.current();
+	     }
+	   } catch (e) {
+	     if (ctrl.signal.aborted) return;
+	     showMessage(toUserError(e, "Couldn't open this document right now."), { variant: "error" });
+	     onCloseRef.current();
+	   } finally {
+	     if (!ctrl.signal.aborted) setLoading(false);
+	   }
+	 };
+
+	 void fetchContent();
+
+	 return () => {
+	   ctrl.abort();
+	   document.body.style.overflow = "unset";
+	 };
+	 }, [filename, meetingId, showMessage]);
 
 	 const panelRef = useDialogA11y<HTMLDivElement>({ onClose, enabled: mounted });
 	 const titleId ="view-content-dialog-title";

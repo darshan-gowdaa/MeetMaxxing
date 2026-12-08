@@ -85,7 +85,7 @@ export default function ErrorBoundary({
 
             {/* Error Status Chip */}
             <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-risk-container/60 border border-risk/30 text-risk text-xs font-bold uppercase tracking-wide mb-4">
-              <span>Exception · Route Segment Failed</span>
+              <span>Temporarily Interrupted</span>
             </div>
 
             {/* Headline */}
@@ -141,13 +141,13 @@ export default function ErrorBoundary({
               </summary>
 
               <div className="mt-3 pt-3 border-t border-outline-variant/15 flex flex-col gap-2.5">
-                <div className="text-xs font-mono bg-surface-container-highest/60 rounded-xl p-3 text-text break-words select-all">
-                  <div className="text-risk font-semibold mb-1">
-                    {error.name || "Error"}: {error.message || "Unknown error"}
+                <div className="text-xs bg-surface-container-highest/60 rounded-xl p-3 text-text-muted break-words">
+                  <div>
+                    We hit an unexpected issue while loading this page. Your saved data is safe.
                   </div>
                   {error.digest && (
                     <div className="text-text-variant text-[11px] mt-1">
-                      Digest ID: <span className="text-primary font-bold">{error.digest}</span>
+                      Reference: <span className="text-primary font-bold">{error.digest}</span>
                     </div>
                   )}
                 </div>
@@ -161,19 +161,15 @@ export default function ErrorBoundary({
                     {copied ? (
                       <>
                         <RiCheckLine className="w-3.5 h-3.5 text-success" />
-                        <span>Diagnostics Copied to Clipboard</span>
+                        <span>Reference Copied</span>
                       </>
                     ) : (
                       <>
                         <RiFileCopyLine className="w-3.5 h-3.5" />
-                        <span>Copy Diagnostic Report</span>
+                        <span>Copy Support Reference</span>
                       </>
                     )}
                   </button>
-
-                  <span className="text-[11px] text-text-variant">
-                    HTTP 500 Route Boundary
-                  </span>
                 </div>
               </div>
             </details>

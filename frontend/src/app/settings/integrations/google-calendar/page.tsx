@@ -290,9 +290,8 @@ function GoogleCalendarContent() {
             );
             await fetchCalendarStatus();
           } else {
-            const err = await res.json().catch(() => ({}));
             showMessage(
-              `Google Calendar connection failed: ${err.detail || "Authorization rejected"}`,
+              "Couldn't finish connecting Google Calendar right now. Please try again.",
               { variant: "error" }
             );
           }
@@ -315,9 +314,11 @@ function GoogleCalendarContent() {
       // Clean query params from URL without reload
       router.replace("/settings/integrations/google-calendar");
     } else if (calendarError) {
-      showMessage(`Google Calendar connection failed: ${calendarError}`, {
-        variant: "error",
-      });
+      const safeErr =
+        calendarError === "access_denied"
+          ? "Google Calendar permission was canceled."
+          : "Couldn't connect Google Calendar right now. Please try again.";
+      showMessage(safeErr, { variant: "error" });
       router.replace("/settings/integrations/google-calendar");
     }
   }, [searchParams, token, authLoading, showMessage, router, fetchCalendarStatus]);
@@ -370,12 +371,11 @@ function GoogleCalendarContent() {
           return;
         }
       }
-      showMessage("Could not initialize Google OAuth consent flow", {
+      showMessage("Google Calendar connection is unavailable right now.", {
         variant: "error",
       });
-    } catch (e: unknown) {
-      const msg = e instanceof Error ? e.message : String(e);
-      showMessage(`Calendar connection error: ${msg}`, {
+    } catch {
+      showMessage("Couldn't connect Google Calendar right now.", {
         variant: "error",
       });
     } finally {
@@ -423,33 +423,39 @@ function GoogleCalendarContent() {
     }
   };
 
-  // Update automation preference
+  // Update automation preference with single-field check & rollback
   const handleUpdatePref = async (newPrefs: Partial<CalendarPreferences>) => {
-    const updated = { ...calendarPrefs, ...newPrefs };
-    setCalendarPrefs(updated);
+    let previous: CalendarPreferences | undefined;
+    setCalendarPrefs((prev) => {
+      previous = prev;
+      return { ...prev, ...newPrefs };
+    });
     if (!token) return;
     try {
-      const res = await fetch(`${API_URL}/api/calendar/preferences`, {
+      const payload = { ...(previous || calendarPrefs), ...newPrefs };
+      let res = await fetch(`${API_URL}/api/calendar/preferences`, {
         method: "POST",
         headers: {
           Authorization: `Bearer ${token}`,
           "Content-Type": "application/json",
         },
-        body: JSON.stringify(updated),
+        body: JSON.stringify(payload),
       });
       if (!res.ok) {
-        await fetch(`${API_URL}/calendar/preferences`, {
+        res = await fetch(`${API_URL}/calendar/preferences`, {
           method: "POST",
           headers: {
             Authorization: `Bearer ${token}`,
             "Content-Type": "application/json",
           },
-          body: JSON.stringify(updated),
+          body: JSON.stringify(payload),
         });
       }
+      if (!res.ok) throw new Error("Save failed");
       showMessage("Calendar preference saved", { variant: "success" });
     } catch {
-      showMessage("Failed to save preference", { variant: "error" });
+      if (previous) setCalendarPrefs(previous);
+      showMessage("Couldn't save preference right now.", { variant: "error" });
     }
   };
 
@@ -462,7 +468,7 @@ function GoogleCalendarContent() {
         method: "POST",
         headers: { Authorization: `Bearer ${token}` },
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (res.ok && data.event_id) {
         showMessage(
           "Test meeting with Google Meet link scheduled on your Google Calendar",
@@ -470,7 +476,7 @@ function GoogleCalendarContent() {
         );
         fetchUpcomingMeetEvents();
       } else {
-        showMessage(data.detail || "Failed to schedule test meeting", {
+        showMessage("Couldn't schedule test meeting right now.", {
           variant: "error",
         });
       }

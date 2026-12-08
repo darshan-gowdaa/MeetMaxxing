@@ -22,10 +22,14 @@ export default function ResetPasswordPage() {
  setLoading(true);
  try {
  const { error } = await supabase.auth.updateUser({ password });
- if (error) showMessage(error.message, { variant: "error" });
- else { setSuccess(true); showMessage("Password updated", { variant: "success" }); }
- } catch (err: unknown) {
- showMessage((err as Error)?.message || "Password reset failed", { variant: "error" });
+ if (error) {
+ showMessage("Couldn't update your password right now. Please try again.", { variant: "error" });
+ } else {
+ setSuccess(true);
+ showMessage("Password updated", { variant: "success" });
+ }
+ } catch {
+ showMessage("Couldn't update your password right now. Please try again.", { variant: "error" });
  } finally {
  setLoading(false);
  }

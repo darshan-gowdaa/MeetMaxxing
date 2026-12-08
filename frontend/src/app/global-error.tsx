@@ -152,9 +152,9 @@ export default function GlobalError({
           <div className="m3-icon-badge" aria-hidden="true">
             ⚠
           </div>
-          <h1>System Exception</h1>
+          <h1>Something went wrong</h1>
           <p>
-            A critical error halted MeetMaxxing&apos;s root shell. Your data is preserved on the server — please try recovering or restarting the workspace.
+            MeetMaxxing hit an unexpected pause. Your notes and meetings are safely saved — click below to pick back up.
           </p>
 
           <div className="m3-btn-row">
@@ -163,21 +163,22 @@ export default function GlobalError({
               onClick={() => reset()}
               className="m3-btn m3-btn-primary"
             >
-              Recover Session
+              Try Again
             </button>
             <button
               type="button"
               onClick={handleHardReload}
               className="m3-btn m3-btn-tonal"
             >
-              Restart App
+              Reload Workspace
             </button>
           </div>
 
-          <div className="m3-code">
-            <strong>Error:</strong> {error.name || "Error"}: {error.message || "Root layout initialization failure"}
-            {error.digest && <div><strong>Digest:</strong> {error.digest}</div>}
-          </div>
+          {error.digest && (
+            <div className="m3-code">
+              <strong>Support reference:</strong> {error.digest}
+            </div>
+          )}
         </div>
       </body>
     </html>

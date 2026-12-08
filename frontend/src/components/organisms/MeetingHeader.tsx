@@ -130,8 +130,8 @@ export default function MeetingHeader({
     if (meeting.decisions && meeting.decisions.length > 0) {
       md += `## Key Decisions\n\n`;
       meeting.decisions.forEach((d) => {
-        const text = typeof d === "string" ? d : d.text || JSON.stringify(d);
-        md += `- ${text}\n`;
+        const text = typeof d === "string" ? d : d.text || "";
+        if (text) md += `- ${text}\n`;
       });
       md += `\n`;
     }
@@ -171,8 +171,8 @@ export default function MeetingHeader({
     if (meeting.decisions && meeting.decisions.length > 0) {
       md += `## Key Decisions\n\n`;
       meeting.decisions.forEach((d) => {
-        const text = typeof d === "string" ? d : d.text || JSON.stringify(d);
-        md += `- ${text}\n`;
+        const text = typeof d === "string" ? d : d.text || "";
+        if (text) md += `- ${text}\n`;
       });
       md += `\n`;
     }
@@ -203,7 +203,8 @@ export default function MeetingHeader({
       setIsEditOpen(false);
       showMessage("Meeting title updated", { variant: "success" });
     } catch (e: unknown) {
-      showMessage((e as Error).message || "Failed to update title", { variant: "error" });
+      const { toUserError } = await import("@/lib/errors");
+      showMessage(toUserError(e, "Couldn't rename this meeting right now."), { variant: "error" });
     } finally {
       setEditBusy(false);
     }
@@ -217,7 +218,8 @@ export default function MeetingHeader({
       setIsDeleteOpen(false);
       showMessage("Meeting deleted", { variant: "success" });
     } catch (e: unknown) {
-      showMessage((e as Error).message || "Failed to delete meeting", { variant: "error" });
+      const { toUserError } = await import("@/lib/errors");
+      showMessage(toUserError(e, "Couldn't delete this meeting right now."), { variant: "error" });
       setDeleteBusy(false);
     }
   };

@@ -14,6 +14,8 @@ import { Md3LoadingIndicator } from "@/components/atoms/Md3Loading";
 import { supabase } from "@/lib/supabase";
 import { BACKEND_URL } from "@/lib/api";
 
+import { toUserError } from "@/lib/errors";
+
 import Link from "next/link";
 
 type ConnectState = "connecting" | "connected" | "timeout";
@@ -71,6 +73,7 @@ export default function ExtensionAuthPage() {
   useEffect(() => {
     if (!session?.access_token) return;
     let active = true;
+    let provisionTimer: ReturnType<typeof setTimeout> | null = null;
 
     const sendToken = (token: string, refreshToken?: string | null) => {
       if (!token) return;
@@ -99,11 +102,17 @@ export default function ExtensionAuthPage() {
       fetch(`${BACKEND_URL}/api/auth/provision`, {
         method: "POST",
         headers: { Authorization: `Bearer ${token}` },
-      })
-        .then((res) => {
-          if (!res.ok) console.error("[Auth] Backend provision returned status:", res.status);
-        })
-        .catch((err) => console.error("[Auth] Failed to hit backend provision endpoint:", err));
+      }).then((res) => {
+        if (res.status >= 500 && active) {
+          provisionTimer = setTimeout(() => {
+            if (!active) return;
+            fetch(`${BACKEND_URL}/api/auth/provision`, {
+              method: "POST",
+              headers: { Authorization: `Bearer ${token}` },
+            }).catch(() => {});
+          }, 3000);
+        }
+      }).catch(() => {});
 
       sendToken(token, refresh);
     };
@@ -132,6 +141,7 @@ export default function ExtensionAuthPage() {
     return () => {
       active = false;
       window.removeEventListener("message", handleMessage);
+      if (provisionTimer) clearTimeout(provisionTimer);
       if (retryTimerRef.current) {
         clearTimeout(retryTimerRef.current);
         retryTimerRef.current = null;
@@ -180,11 +190,11 @@ export default function ExtensionAuthPage() {
         },
       });
       if (error) {
-        setAuthError(error.message || "Google sign in failed");
+        setAuthError(toUserError(error.message, "Could not sign in with Google right now."));
         setGoogleLoading(false);
       }
     } catch (err: unknown) {
-      setAuthError((err as Error)?.message || "Google sign in failed");
+      setAuthError(toUserError(err, "Could not sign in with Google right now."));
       setGoogleLoading(false);
     }
   };

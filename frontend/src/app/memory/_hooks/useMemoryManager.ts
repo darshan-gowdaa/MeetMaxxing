@@ -1,12 +1,13 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { queryMemory, fetchMeetings } from '@/lib/api';
+import { toUserError } from '@/lib/errors';
 import { useAuth } from '@/lib/auth-context';
 import type { Meeting, MemoryResult } from '@/types';
 
 export const EXAMPLE_QUERIES = [
   "What did the client say about pricing in the last 3 meetings?",
   "What's pending with Rahul?",
-  "What was decided about the API migration?",
+  "What was decided about the onboarding rollout?",
   "When is the mobile launch scheduled?",
 ];
 
@@ -25,51 +26,71 @@ export function useMemoryManager() {
   const [suggestions, setSuggestions] = useState<string[]>(EXAMPLE_QUERIES);
   const [loadingSuggestions, setLoadingSuggestions] = useState(true);
 
+  const queryAbortRef = useRef<AbortController | null>(null);
+  const querySeqRef = useRef(0);
+
   useEffect(() => {
     if (authLoading) return;
-    fetchMeetings(session?.access_token)
+    const ctrl = new AbortController();
+    fetchMeetings(session?.access_token, ctrl.signal)
       .then((data) => {
+        if (ctrl.signal.aborted) return;
         const list: Meeting[] = Array.isArray(data)
           ? data
           : data && "meetings" in data && Array.isArray(data.meetings)
           ? data.meetings
           : [];
         if (list.length > 0) {
-          const recentTitles = list.slice(0, 4).map(m => m.title || "Untitled Meeting");
-          const dynamicQueries = [
+          const recentTitles = list.slice(0, 4).map((m) => m.title || "Untitled Meeting");
+          setSuggestions([
             `What were the main decisions in ${recentTitles[0]}?`,
-            recentTitles.length > 1 ? `What are the action items from ${recentTitles[1]}?` : "What's pending for me to do?",
-            `Summarize the key points discussed about pricing.`,
-            `What was discussed in the last few meetings?`
-          ];
-          setSuggestions(dynamicQueries);
+            recentTitles.length > 1
+              ? `What are the action items from ${recentTitles[1]}?`
+              : "What's pending for me to do?",
+            "Summarize the key points discussed about pricing.",
+            "What was discussed in the last few meetings?",
+          ]);
         }
       })
       .catch(() => {})
-      .finally(() => setLoadingSuggestions(false));
-  }, [authLoading, session?.access_token]);
+      .finally(() => {
+        if (!ctrl.signal.aborted) setLoadingSuggestions(false);
+      });
+    return () => ctrl.abort();
+  }, [authLoading, session?.user?.id]);
+
+  useEffect(() => () => queryAbortRef.current?.abort(), []);
 
   const handleQuery = async (q: string = query) => {
     if (!q.trim()) return;
+    queryAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    queryAbortRef.current = ctrl;
+    const seq = ++querySeqRef.current;
+
     setQuery(q);
     setLoading(true);
     setResult(null);
 
     try {
-      const data = await queryMemory(q);
+      const data = await queryMemory(q, undefined, undefined, ctrl.signal);
+      if (ctrl.signal.aborted || seq !== querySeqRef.current) return;
       setResult(data);
     } catch (err: unknown) {
-      const error = err as Error;
+      if (ctrl.signal.aborted || seq !== querySeqRef.current) return;
+      const friendly = toUserError(err, "Couldn't find matching notes right now.");
       setResult({
-        answer: error.message || "No relevant memories found.",
+        answer: "I couldn't search your meetings right now. Please try again in a moment.",
         confidence: "low",
         total_retrieved: 0,
         sources: [],
-        error: error.message,
-        powered_by: "Fallback",
+        error: friendly,
+        powered_by: "MeetMaxxing AI",
       });
     } finally {
-      setLoading(false);
+      if (seq === querySeqRef.current && !ctrl.signal.aborted) {
+        setLoading(false);
+      }
     }
   };
 
@@ -86,6 +107,6 @@ export function useMemoryManager() {
     suggestions,
     loadingSuggestions,
     handleQuery,
-    conf
+    conf,
   };
 }

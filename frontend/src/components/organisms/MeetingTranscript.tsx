@@ -58,11 +58,21 @@ function formatTimestamp(timestampMs?: number): string {
   return `[${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}]`;
 }
 
+function extractReadableField(value: unknown): string {
+  if (typeof value === "string") return value;
+  if (value && typeof value === "object") {
+    const obj = value as Record<string, unknown>;
+    const pick = obj.refined_text || obj.raw_text || obj.text || obj.utterance || obj.message;
+    if (typeof pick === "string") return pick;
+  }
+  return "";
+}
+
 // ─── Text Extraction & Parsing ────────────────────────────────────────────────
 function parseTurnContent(rawText: unknown): { paragraphs: Array<{ speaker?: string; text: string }>; rawString: string } {
   if (typeof rawText !== "string") {
-    const s = JSON.stringify(rawText ?? "");
-    return { paragraphs: [{ text: s }], rawString: s };
+    const s = extractReadableField(rawText);
+    return { paragraphs: s ? [{ text: s }] : [], rawString: s };
   }
 
   const trimmed = rawText.trim();
@@ -73,10 +83,10 @@ function parseTurnContent(rawText: unknown): { paragraphs: Array<{ speaker?: str
         const paragraphs = parsed.map((item: unknown) => {
           if (typeof item === "string") return { text: item };
           const obj = item as Record<string, unknown>;
-          const text = String(obj.text || obj.utterance || obj.raw_text || obj.refined_text || JSON.stringify(item));
+          const text = extractReadableField(obj);
           const speaker = typeof obj.speaker === "string" ? obj.speaker : undefined;
           return { speaker, text };
-        });
+        }).filter((p) => p.text);
         const rawString = paragraphs.map((p) => (p.speaker ? `${p.speaker}: ${p.text}` : p.text)).join(" ");
         return { paragraphs, rawString };
       }
@@ -123,10 +133,10 @@ function HighlightedText({ text, query }: { text: string; query: string }) {
 
 function LoadingPhrases() {
   const phrases = [
-    "Connecting to Gemini API...",
+    "Preparing AI transcript cleanup...",
     "Cleaning raw transcript data...",
-    "Merging stutters and fixing diarization...",
-    "Perfecting sentences and structure...",
+    "Merging stutters and fixing speaker labels...",
+    "Polishing sentences and structure...",
   ];
   const [idx, setIdx] = useState(0);
 
@@ -232,9 +242,11 @@ export default function MeetingTranscript({
     setTranscriptOpen(true);
     try {
       await onRefine();
-    } catch (e: unknown) {
-      console.error(e);
-      setRefineError((e as Error).message || "Failed to refine transcript.");
+    } catch (err: unknown) {
+      const msg = err instanceof Error && err.message && !/^\s*[{[]|http|fetch|error:/i.test(err.message)
+        ? err.message
+        : "Couldn't polish the transcript right now. Please try again.";
+      setRefineError(msg);
       setSourceFilter("dom");
     } finally {
       setIsRefining(false);

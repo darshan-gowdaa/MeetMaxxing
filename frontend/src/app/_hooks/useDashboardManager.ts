@@ -48,7 +48,11 @@ export function useDashboardManager() {
   const [editTarget, setEditTarget] = useState<Meeting | null>(null);
   const [editBusy, setEditBusy] = useState(false);
 
-  const userId = session?.user?.id || null;
+  const userIdRef = useRef<string | null>(null);
+  userIdRef.current = session?.user?.id || null;
+  const userId = userIdRef.current;
+  const loadSeqRef = useRef(0);
+  const loadAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     const cached = getCachedMeetings(userId);
@@ -62,12 +66,19 @@ export function useDashboardManager() {
     }
   }, [userId]);
 
-  const load = useCallback((token?: string) => {
-    if (meetingsCountRef.current === 0) {
-      setLoading(true);
-    }
-    fetchMeetings(token)
-      .then((data) => {
+  const load = useCallback(
+    async (token?: string) => {
+      loadAbortRef.current?.abort();
+      const ctrl = new AbortController();
+      loadAbortRef.current = ctrl;
+      const seq = ++loadSeqRef.current;
+
+      if (meetingsCountRef.current === 0) {
+        setLoading(true);
+      }
+      try {
+        const data = await fetchMeetings(token, ctrl.signal);
+        if (ctrl.signal.aborted || seq !== loadSeqRef.current) return;
         const list: Meeting[] = Array.isArray(data)
           ? data
           : data && "meetings" in data && Array.isArray(data.meetings)
@@ -75,15 +86,21 @@ export function useDashboardManager() {
           : [];
         setMeetings(list);
         setCachedMeetings(list, userId);
-      })
-      .catch((err) => {
-        showMessage(err.message || "Failed to load meetings", {
+      } catch (err) {
+        if (ctrl.signal.aborted || seq !== loadSeqRef.current) return;
+        const { toUserError } = await import("@/lib/errors");
+        showMessage(toUserError(err, "Couldn't load your meetings right now."), {
           variant: "error",
-          action: { label: "Retry", onClick: () => load(token) },
+          action: { label: "Retry", onClick: () => void load() },
         });
-      })
-      .finally(() => setLoading(false));
-  }, [showMessage, userId]);
+      } finally {
+        if (seq === loadSeqRef.current) {
+          setLoading(false);
+        }
+      }
+    },
+    [showMessage, userId]
+  );
 
   useEffect(() => {
     if (authLoading) return;
@@ -92,8 +109,11 @@ export function useDashboardManager() {
       router.push("/login");
       return;
     }
-    load(session.access_token);
-  }, [authLoading, session, load, router]);
+    void load(session.access_token);
+    return () => {
+      loadAbortRef.current?.abort();
+    };
+  }, [authLoading, userId, load, router]);
 
   const hasInFlightMeeting = useMemo(
     () => meetings.some((m) => m.status === "active" || m.status === "processing"),
@@ -102,13 +122,13 @@ export function useDashboardManager() {
 
   // Poll quietly while any meeting is active/processing so ended calls clear without hard reload
   useEffect(() => {
-    if (authLoading || !session?.access_token || !hasInFlightMeeting) return;
+    if (authLoading || !userId || !hasInFlightMeeting) return;
     const interval = setInterval(() => {
       if (typeof document !== "undefined" && document.hidden) return;
-      load(session.access_token);
+      void load();
     }, 10000);
     return () => clearInterval(interval);
-  }, [authLoading, session?.access_token, hasInFlightMeeting, load]);
+  }, [authLoading, userId, hasInFlightMeeting, load]);
 
   const filtered = useMemo(() => {
     const q = search.toLowerCase();
@@ -134,38 +154,43 @@ export function useDashboardManager() {
   }, [search, sortBy, meetings]);
 
   const handleMultiDelete = async (selectedMeetings: Meeting[]) => {
+    loadSeqRef.current += 1;
     try {
-      const results = await Promise.allSettled(selectedMeetings.map(m => deleteMeeting(m.id)));
-      const succeededIds = selectedMeetings.filter((_, i) => results[i].status === 'fulfilled').map(m => m.id);
-      setMeetings(prev => {
-        const next = prev.filter(m => !succeededIds.includes(m.id));
-        setCachedMeetings(next);
+      const results = await Promise.allSettled(selectedMeetings.map((m) => deleteMeeting(m.id)));
+      const succeededIds = selectedMeetings.filter((_, i) => results[i].status === "fulfilled").map((m) => m.id);
+      setMeetings((prev) => {
+        const next = prev.filter((m) => !succeededIds.includes(m.id));
+        setCachedMeetings(next, userId);
         return next;
       });
-      const failedCount = results.filter(r => r.status === 'rejected').length;
+      const failedCount = results.filter((r) => r.status === "rejected").length;
       if (failedCount > 0) {
-        showMessage(`Deleted ${succeededIds.length} meeting(s) · ${failedCount} failed`, { variant: failedCount === selectedMeetings.length ? "error" : "default" });
+        showMessage(`Deleted ${succeededIds.length} meeting(s) · ${failedCount} failed`, {
+          variant: failedCount === selectedMeetings.length ? "error" : "default",
+        });
       } else if (succeededIds.length > 0) {
         showMessage(`Deleted ${succeededIds.length} meeting${succeededIds.length > 1 ? "s" : ""}`, { variant: "success" });
       }
-    } catch (e) {
-      console.error(e);
+    } catch {
+      showMessage("Couldn't delete selected meetings right now.", { variant: "error" });
     }
   };
 
   const handleDelete = async () => {
     if (!deleteTarget) return;
+    loadSeqRef.current += 1;
     setDeleteBusy(true);
     try {
       await deleteMeeting(deleteTarget.id);
       setMeetings((prev) => {
         const next = prev.filter((m) => m.id !== deleteTarget.id);
-        setCachedMeetings(next);
+        setCachedMeetings(next, userId);
         return next;
       });
       showMessage(`Deleted "${deleteTarget.title || "meeting"}"`, { variant: "success" });
     } catch (e: unknown) {
-      showMessage((e as Error).message || "Failed to delete meeting", { variant: "error" });
+      const { toUserError } = await import("@/lib/errors");
+      showMessage(toUserError(e, "Couldn't delete this meeting."), { variant: "error" });
     } finally {
       setDeleteBusy(false);
       setDeleteTarget(null);
@@ -174,17 +199,19 @@ export function useDashboardManager() {
 
   const handleEdit = async (title: string) => {
     if (!editTarget) return;
+    loadSeqRef.current += 1;
     setEditBusy(true);
     try {
       await updateMeeting(editTarget.id, { title });
       setMeetings((prev) => {
         const next = prev.map((m) => (m.id === editTarget.id ? { ...m, title } : m));
-        setCachedMeetings(next);
+        setCachedMeetings(next, userId);
         return next;
       });
       showMessage("Meeting renamed", { variant: "success" });
     } catch (e: unknown) {
-      showMessage((e as Error).message || "Failed to update meeting", { variant: "error" });
+      const { toUserError } = await import("@/lib/errors");
+      showMessage(toUserError(e, "Couldn't rename this meeting."), { variant: "error" });
     } finally {
       setEditBusy(false);
       setEditTarget(null);

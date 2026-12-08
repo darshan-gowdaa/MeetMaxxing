@@ -187,18 +187,12 @@ export const ProfileHero = () => {
         if (!data || !isMounted) return;
 
         if (data.name) {
-          setName((prev) => {
-            const val = prev || String(data.name);
-            setSavedName((s) => s || String(data.name));
-            return val;
-          });
+          setName((prev) => prev || String(data.name));
+          setSavedName((s) => s || String(data.name));
         }
         if (data.org_name) {
-          setOrgName((prev) => {
-            const val = prev || String(data.org_name);
-            setSavedOrgName((s) => s || String(data.org_name));
-            return val;
-          });
+          setOrgName((prev) => prev || String(data.org_name));
+          setSavedOrgName((s) => s || String(data.org_name));
         }
         if (data.avatar_url) {
           setAvatarUrl((prev) => prev || String(data.avatar_url));
@@ -223,7 +217,7 @@ export const ProfileHero = () => {
   const handleUpdateProfile = async () => {
     if (!user) return;
     setSaving(true);
-
+    await syncProfileWithBackend({ name: name.trim(), org_name: orgName.trim() });
     const { error } = await supabase.auth.updateUser({
       data: {
         name: name.trim(),
@@ -234,14 +228,13 @@ export const ProfileHero = () => {
     });
 
     if (!error) {
-      await syncProfileWithBackend({ name: name.trim(), org_name: orgName.trim() });
       setSavedName(name.trim());
       setSavedOrgName(orgName.trim());
       setSaving(false);
       showMessage("Profile updated successfully", { variant: "success" });
     } else {
       setSaving(false);
-      showMessage("Failed to update profile", { variant: "error" });
+      showMessage("Couldn't update your profile right now.", { variant: "error" });
     }
   };
 
@@ -374,6 +367,7 @@ export const ProfileHero = () => {
     e.preventDefault();
     e.stopPropagation();
     setIsDragging(false);
+    if (avatarLoading) return;
     const file = e.dataTransfer.files?.[0];
     if (file) {
       await processAvatarFile(file);

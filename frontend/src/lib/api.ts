@@ -1,33 +1,87 @@
 export const BACKEND_URL = process.env.NEXT_PUBLIC_BACKEND_URL || "https://meetmaxxing-api.onrender.com";
 
 import { supabase } from "./supabase";
+import { toUserError } from "./errors";
 import type { Meeting } from "@/types";
 
-export async function getToken(providedToken?: string): Promise<string> {
-  if (providedToken) return providedToken;
+let refreshInFlight: Promise<string> | null = null;
+
+function isJwtExpiredOrExpiring(token: string, skewMs = 45_000): boolean {
   try {
-    const { data: { session } } = await supabase.auth.getSession();
-    return session?.access_token ?? "";
+    const part = token.split(".")[1];
+    if (!part) return false;
+    const base64 = part.replace(/-/g, "+").replace(/_/g, "/");
+    const padded = base64.padEnd(Math.ceil(base64.length / 4) * 4, "=");
+    const payload = JSON.parse(atob(padded));
+    if (typeof payload.exp !== "number") return false;
+    return payload.exp * 1000 - Date.now() < skewMs;
   } catch {
-    return "";
+    return false;
   }
 }
 
-/** Unified authenticated fetch that automatically injects Supabase Bearer token */
+export async function refreshAccessToken(): Promise<string> {
+  if (refreshInFlight) return refreshInFlight;
+  refreshInFlight = (async () => {
+    try {
+      const { data } = await supabase.auth.refreshSession();
+      return data?.session?.access_token ?? "";
+    } catch {
+      return "";
+    } finally {
+      refreshInFlight = null;
+    }
+  })();
+  return refreshInFlight;
+}
+
+export async function getToken(providedToken?: string): Promise<string> {
+  if (providedToken && !isJwtExpiredOrExpiring(providedToken, 15_000)) {
+    return providedToken;
+  }
+  try {
+    const {
+      data: { session },
+    } = await supabase.auth.getSession();
+    const cached = session?.access_token ?? "";
+    if (cached && !isJwtExpiredOrExpiring(cached, 30_000)) {
+      return cached;
+    }
+    if (session?.refresh_token) {
+      const fresh = await refreshAccessToken();
+      if (fresh) return fresh;
+    }
+    return cached || providedToken || "";
+  } catch {
+    return providedToken || "";
+  }
+}
+
+/** Unified authenticated fetch that injects Bearer token and refreshes once cleanly on 401. */
 export async function authFetch(
   endpoint: string,
   options: RequestInit = {},
   providedToken?: string
 ): Promise<Response> {
   const token = await getToken(providedToken);
-  const headers = new Headers(options.headers || {});
-  if (token && !headers.has("Authorization")) {
-    headers.set("Authorization", `Bearer ${token}`);
-  }
   const url = endpoint.startsWith("http")
     ? endpoint
     : `${BACKEND_URL}${endpoint.startsWith("/") ? "" : "/"}${endpoint}`;
-  return fetch(url, { ...options, headers });
+
+  const doCall = (tk: string) => {
+    const headers = new Headers(options.headers || {});
+    if (tk) headers.set("Authorization", `Bearer ${tk}`);
+    return fetch(url, { ...options, headers });
+  };
+
+  let res = await doCall(token);
+  if (res.status === 401 && !options.signal?.aborted) {
+    const refreshed = await refreshAccessToken();
+    if (refreshed && refreshed !== token) {
+      res = await doCall(refreshed);
+    }
+  }
+  return res;
 }
 
 function safeParse(text: string, fallback: unknown = null) {
@@ -40,17 +94,25 @@ function safeParse(text: string, fallback: unknown = null) {
  }
 }
 
-/** Extract a human-readable message from a failed backend response. */
-async function apiError(res: Response, fallback: string): Promise<Error> {
- let detail = fallback;
- try {
-   const body = await res.text();
-   const parsed = safeParse(body, null) as { detail?: string; error?: string; msg?: string } | null;
-   detail = parsed?.detail || parsed?.error || parsed?.msg || fallback;
- } catch {
-   // keep fallback
- }
- return new Error(detail);
+/** Extract a human-readable message from a failed backend response without raw JSON or dev jargon. */
+async function apiError(res: Response, fallback: string): Promise<HttpError> {
+  let detail = fallback;
+  try {
+    const body = await res.text();
+    const parsed = safeParse(body, null) as { detail?: unknown; error?: unknown; msg?: unknown } | null;
+    const rawDetail =
+      typeof parsed?.detail === "string"
+        ? parsed.detail
+        : typeof parsed?.error === "string"
+        ? parsed.error
+        : typeof parsed?.msg === "string"
+        ? parsed.msg
+        : "";
+    detail = toUserError({ status: res.status, message: rawDetail }, fallback);
+  } catch {
+    detail = toUserError({ status: res.status }, fallback);
+  }
+  return new HttpError(res.status, detail);
 }
 
 /** Render free tier sleeps; boot returns 502/503/504 until the app is up. */
@@ -79,7 +141,19 @@ let activeMeetingsPromise: Promise<MeetingsApiResponse> | null = null;
 let activeMeetingsToken: string | undefined;
 let activeMeetingsReqId: symbol | null = null;
 
-export async function fetchMeetings(token?: string): Promise<MeetingsApiResponse> {
+export async function fetchMeetings(
+  token?: string,
+  signal?: AbortSignal
+): Promise<MeetingsApiResponse> {
+  if (signal) {
+    const authToken = await getToken(token);
+    if (!authToken) return [];
+    const res = await authFetch("/dashboard/meetings", { cache: "no-store", signal }, authToken);
+    if (!res.ok) throw await apiError(res, "Couldn't load your meetings right now.");
+    const text = await res.text();
+    return safeParse(text, []);
+  }
+
   if (activeMeetingsPromise && activeMeetingsToken === token) return activeMeetingsPromise;
 
   const reqId = Symbol("fetchMeetings");
@@ -89,11 +163,8 @@ export async function fetchMeetings(token?: string): Promise<MeetingsApiResponse
     try {
       const authToken = await getToken(token);
       if (!authToken) return [];
-      const res = await fetch(`${BACKEND_URL}/dashboard/meetings`, {
-        headers: { Authorization: `Bearer ${authToken}` },
-        cache: "no-store",
-      });
-      if (!res.ok) throw new Error("Failed to fetch meetings");
+      const res = await authFetch("/dashboard/meetings", { cache: "no-store" }, authToken);
+      if (!res.ok) throw await apiError(res, "Couldn't load your meetings right now.");
       const text = await res.text();
       return safeParse(text, []);
     } finally {
@@ -109,74 +180,86 @@ export async function fetchMeetings(token?: string): Promise<MeetingsApiResponse
   return p;
 }
 
-export async function fetchMeeting(id: string, token?: string) {
- const authToken = await getToken(token);
- const res = await fetch(`${BACKEND_URL}/dashboard/meetings/${id}`, {
- headers: { Authorization: `Bearer ${authToken}` },
- cache:"no-store",
- });
- if (!res.ok) {
-   if (isColdStartStatus(res.status)) throw new HttpError(res.status, "Backend is starting up");
-   throw await apiError(res, "Failed to fetch meeting");
- }
- const text = await res.text();
- return safeParse(text, null);
+export async function fetchMeeting(
+  id: string,
+  token?: string,
+  signal?: AbortSignal
+) {
+  const res = await authFetch(`/dashboard/meetings/${id}`, { cache: "no-store", signal }, token);
+  if (!res.ok) {
+    if (isColdStartStatus(res.status)) {
+      throw new HttpError(res.status, "The service is waking up. Retrying in a few seconds.");
+    }
+    throw await apiError(res, "Couldn't load this meeting right now.");
+  }
+  const text = await res.text();
+  return safeParse(text, null);
 }
 
-export async function queryMemory(question: string, filters?: Record<string, string>, token?: string) {
- const authToken = await getToken(token);
- const res = await fetch(`${BACKEND_URL}/memory/query`, {
- method:"POST",
- headers: {
- Authorization: `Bearer ${authToken}`,
-"Content-Type":"application/json",
- },
- body: JSON.stringify({ question, ...(filters || {}) }),
- cache:"no-store",
- });
- if (!res.ok) throw new Error("Memory query failed");
- const text = await res.text();
- return safeParse(text);
+export async function queryMemory(
+  question: string,
+  filters?: Record<string, string>,
+  token?: string,
+  signal?: AbortSignal
+) {
+  const res = await authFetch(
+    "/memory/query",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ question, ...(filters || {}) }),
+      cache: "no-store",
+      signal,
+    },
+    token
+  );
+  if (!res.ok) throw await apiError(res, "Couldn't search your meetings right now.");
+  const text = await res.text();
+  return safeParse(text);
 }
 
-export async function updateActionItem(id: string, updates: Record<string, string>, token?: string) {
- const authToken = await getToken(token);
- const res = await fetch(`${BACKEND_URL}/dashboard/action-items/${id}`, {
- method:"PATCH",
- headers: {
- Authorization: `Bearer ${authToken}`,
-"Content-Type":"application/json",
- },
- body: JSON.stringify(updates),
- });
- if (!res.ok) throw await apiError(res, `Failed to update action item: ${res.status}`);
- const text = await res.text();
- return safeParse(text);
+export async function updateActionItem(
+  id: string,
+  updates: Record<string, string>,
+  token?: string
+) {
+  const res = await authFetch(
+    `/dashboard/action-items/${id}`,
+    {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(updates),
+    },
+    token
+  );
+  if (!res.ok) throw await apiError(res, "Couldn't update that action item.");
+  const text = await res.text();
+  return safeParse(text);
 }
 
 export async function deleteMeeting(id: string, token?: string) {
- const authToken = await getToken(token);
- const res = await fetch(`${BACKEND_URL}/dashboard/meetings/${id}`, {
- method:"DELETE",
- headers: { Authorization: `Bearer ${authToken}` },
- });
- if (!res.ok) throw new Error("Failed to delete meeting");
- return true;
+  const res = await authFetch(`/dashboard/meetings/${id}`, { method: "DELETE" }, token);
+  if (!res.ok) throw await apiError(res, "Couldn't delete that meeting.");
+  return true;
 }
 
-export async function updateMeeting(id: string, updates: Record<string, string>, token?: string) {
- const authToken = await getToken(token);
- const res = await fetch(`${BACKEND_URL}/dashboard/meetings/${id}`, {
- method:"PATCH",
- headers: {
- Authorization: `Bearer ${authToken}`,
-"Content-Type":"application/json",
- },
- body: JSON.stringify(updates),
- });
- if (!res.ok) throw new Error("Failed to update meeting");
- const text = await res.text();
- return safeParse(text);
+export async function updateMeeting(
+  id: string,
+  updates: Record<string, string>,
+  token?: string
+) {
+  const res = await authFetch(
+    `/dashboard/meetings/${id}`,
+    {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(updates),
+    },
+    token
+  );
+  if (!res.ok) throw await apiError(res, "Couldn't update this meeting.");
+  const text = await res.text();
+  return safeParse(text);
 }
 
 export interface SuggestMeetingTitleContext {
@@ -279,48 +362,38 @@ export async function suggestMeetingTitle(
 }
 
 export async function endMeeting(id: string) {
- const token = await getToken();
- const res = await fetch(`${BACKEND_URL}/meeting/${id}/end`, {
- method:"POST",
- headers: {
- Authorization: `Bearer ${token}`,
-"Content-Type":"application/json",
- },
- body: JSON.stringify({}),
- });
- if (!res.ok) throw new Error("Failed to end meeting");
- const text = await res.text();
- return safeParse(text);
+  const res = await authFetch(`/meeting/${id}/end`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({}),
+  });
+  if (!res.ok) throw await apiError(res, "Couldn't end this meeting right now.");
+  const text = await res.text();
+  return safeParse(text);
 }
 
 export async function reprocessMeeting(id: string) {
- const token = await getToken();
- const res = await fetch(`${BACKEND_URL}/meeting/${id}/reprocess`, {
- method:"POST",
- headers: {
- Authorization: `Bearer ${token}`,
-"Content-Type":"application/json",
- },
- body: JSON.stringify({}),
- });
- if (!res.ok) throw new Error("Failed to reprocess meeting");
- const text = await res.text();
- return safeParse(text);
+  const res = await authFetch(`/meeting/${id}/reprocess`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({}),
+  });
+  if (!res.ok) throw await apiError(res, "Couldn't refresh the summary right now.");
+  const text = await res.text();
+  return safeParse(text);
 }
-export async function getAuthToken() { return getToken(); }
+export async function getAuthToken() {
+  return getToken();
+}
 
 export async function scheduleFollowUp(meetingId: string, payload: Record<string, unknown>) {
- const token = await getToken();
- const res = await fetch(`${BACKEND_URL}/meeting/${meetingId}/schedule_followup`, {
- method:"POST",
- headers: {
- Authorization: `Bearer ${token}`,
-"Content-Type":"application/json",
- },
- body: JSON.stringify(payload),
- });
- if (!res.ok) throw await apiError(res, "Failed to schedule follow-up");
- const text = await res.text();
- return safeParse(text);
+  const res = await authFetch(`/meeting/${meetingId}/schedule_followup`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) throw await apiError(res, "Couldn't schedule the follow-up meeting.");
+  const text = await res.text();
+  return safeParse(text);
 }
 
