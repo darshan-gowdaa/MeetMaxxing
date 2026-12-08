@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.1.1](https://github.com/darshan-gowdaa/MeetMaxxing/compare/v1.1.0...v1.1.1) (2026-12-08)
+
+### Bug Fixes
+
+* **Extension:** Fix panel collapse/expand arrow visibility and click reopen hijack ([7b041f2](https://github.com/darshan-gowdaa/MeetMaxxing/commit/7b041f2))
+* **Extension:** Add resilient Google Meet caption selectors, interim `utteranceId` streaming, and overlap dedup ([7b041f2](https://github.com/darshan-gowdaa/MeetMaxxing/commit/7b041f2))
+* **Extension & Meetings:** Rehydrate MV3 worker state, reuse active meetings by meet code, auto-close stale active rows, and poll live dashboard status ([ef88dbf](https://github.com/darshan-gowdaa/MeetMaxxing/commit/ef88dbf))
+* **Security & Stability:** Harden multi-tenant isolation, ES256 JWKS auth, BYOK key validation, and runtime edge cases ([260f9c7](https://github.com/darshan-gowdaa/MeetMaxxing/commit/260f9c7), [043b0db](https://github.com/darshan-gowdaa/MeetMaxxing/commit/043b0db), [0dd47ab](https://github.com/darshan-gowdaa/MeetMaxxing/commit/0dd47ab), [b00588d](https://github.com/darshan-gowdaa/MeetMaxxing/commit/b00588d), [583212d](https://github.com/darshan-gowdaa/MeetMaxxing/commit/583212d))
+
 ## [1.1.0](https://github.com/darshan-gowdaa/MeetMaxxing/compare/v1.0.3...v1.1.0) (2026-11-18)
 
 ### ✨ New Features
