@@ -30,7 +30,7 @@ function ProviderGlyph({
   const [imgError, setImgError] = useState(false);
 
   return (
-    <div className="w-10 h-10 rounded-xl bg-surface-container border border-outline-variant/40 flex items-center justify-center overflow-hidden shrink-0">
+    <div className="w-10 h-10 rounded-xl bg-primary-container/35 border border-primary/20 flex items-center justify-center overflow-hidden shrink-0">
       {domain && !imgError ? (
         /* eslint-disable-next-line @next/next/no-img-element */
         <img
@@ -77,8 +77,8 @@ export function ProviderCard({
         className="rounded-[20px] h-full block"
         style={{
           ["--m3e-card-shape" as string]: "20px",
-          ["--m3e-outlined-card-container-color" as string]: "var(--surface-container-low)",
-          ["--m3e-outlined-card-outline-color" as string]: "var(--outline-variant)",
+          ["--m3e-outlined-card-container-color" as string]: "color-mix(in srgb, var(--primary-container) 10%, var(--surface-container-low))",
+          ["--m3e-outlined-card-outline-color" as string]: "var(--border-strong)",
         }}
       >
         <div className="p-5 min-h-[164px] h-full flex flex-col justify-between gap-4">
@@ -172,7 +172,7 @@ export function ProviderCard({
               </>
             ) : (
               <>
-                <RiPulseLine slot="icon" className="w-4 h-4 text-text-muted" aria-hidden="true" />
+                <RiPulseLine slot="icon" className="w-4 h-4 text-primary" aria-hidden="true" />
                 <span className="tabular-nums">
                   Ping
                   {activeKey.latency_ms !== undefined && activeKey.latency_ms !== null

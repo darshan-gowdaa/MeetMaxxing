@@ -72,8 +72,8 @@
   --md-sys-color-on-primary-container:      var(--on-primary-container);
   --md-sys-color-secondary:                 var(--secondary);
   --md-sys-color-on-secondary:              var(--on-secondary);
-  --md-sys-color-secondary-container:       var(--secondary-container);
-  --md-sys-color-on-secondary-container:    var(--on-secondary-container);
+  --md-sys-color-secondary-container:       var(--primary-container);
+  --md-sys-color-on-secondary-container:    var(--on-primary-container);
   --md-sys-color-tertiary:                  var(--tertiary);
   --md-sys-color-on-tertiary:               var(--on-tertiary);
   --md-sys-color-tertiary-container:        var(--tertiary-container);
@@ -97,10 +97,10 @@
   --md-sys-color-outline:                   var(--outline);
   --md-sys-color-outline-variant:           var(--outline-variant);
 
-  /* Explicit M3E card & chip surface tokens */
+  /* Explicit M3E card & chip blue-tonal surface tokens */
   --m3e-filled-card-container-color:        var(--surface-container-low);
   --m3e-outlined-card-container-color:      var(--surface-container-low);
-  --m3e-outlined-card-outline-color:        var(--outline-variant);
+  --m3e-outlined-card-outline-color:        var(--border-strong);
   --m3e-card-padding:                       0px;
   --m3e-chip-spacing:                       8px;
   --m3e-chip-padding-start:                 14px;
@@ -108,6 +108,11 @@
   --m3e-chip-with-icon-padding-start:       10px;
   --m3e-chip-with-icon-padding-end:         12px;
   --m3e-chip-container-shape:               8px;
+  --m3e-chip-selected-container-color:      var(--primary-container);
+  --m3e-chip-selected-label-text-color:     var(--on-primary-container);
+  --m3e-chip-selected-leading-icon-color:   var(--on-primary-container);
+  --m3e-chip-selected-trailing-icon-color:  var(--on-primary-container);
+  --m3e-outlined-chip-outline-color:        var(--border-strong);
 
   /* ── M3 Expressive motion tokens (spring approximations) ───────────────
      Spatial springs overshoot (position/size) · Effects springs do not

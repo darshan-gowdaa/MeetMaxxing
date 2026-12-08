@@ -3,6 +3,7 @@ Provider adapters, model caching, and HTTP error normalization for BYOK API Keys
 """
 
 import asyncio
+from contextvars import ContextVar
 import json
 import math
 import os
@@ -12,6 +13,17 @@ from typing import Any
 
 import httpx
 from loguru import logger
+
+# Request-scoped diagnostic message populated when active model probing returns no working models
+_VERIFY_ERROR_HINT: ContextVar[str] = ContextVar("verify_error_hint", default="")
+
+
+def get_verify_error_hint() -> str:
+    return _VERIFY_ERROR_HINT.get("")
+
+
+def clear_verify_error_hint() -> None:
+    _VERIFY_ERROR_HINT.set("")
 
 
 class ValidationResult(tuple):
@@ -116,6 +128,21 @@ def _normalize_http_response(status_code: int, body_text: str) -> tuple[str, str
             "rate_limit_exceeded",
             "Rate limit exceeded. Please try again later.",
         )
+    if status_code == 402:
+        parsed_msg, _ = _extract_error_message(body_text)
+        return (
+            "rate_limited",
+            "insufficient_quota",
+            parsed_msg[:180]
+            or "Billing credits or Pay-As-You-Go plan required in provider console.",
+        )
+    if status_code == 422:
+        parsed_msg, _ = _extract_error_message(body_text)
+        return (
+            "invalid",
+            "provider_error_422",
+            parsed_msg[:180] or "Provider rejected request parameters.",
+        )
     if status_code in (502, 503, 504):
         return (
             "unavailable",
@@ -208,6 +235,10 @@ EXCLUDED_MODEL_PATTERNS = (
     "similarity",
     "orpheus",
     "-live",
+    "-ocr",
+    "voxtral-mini-transcribe",
+    "voxtral-small-transcribe",
+    "voxtral-mini-realtime",
 )
 
 
@@ -219,6 +250,9 @@ def is_chat_model(model_id: str, raw_info: dict | None = None) -> bool:
     if raw_info and isinstance(raw_info, dict):
         methods = raw_info.get("supportedGenerationMethods")
         if methods and "generateContent" not in methods:
+            return False
+        caps = raw_info.get("capabilities")
+        if isinstance(caps, dict) and caps.get("completion_chat") is False:
             return False
     return True
 
@@ -486,8 +520,11 @@ class HttpProviderAdapter(ProviderAdapter):
     total_verify_timeout: float = 12.0
 
     def _request_headers(self, key: str) -> dict[str, str]:
+        clean = (key or "").strip()
         return (
-            {"Authorization": self.auth_header.format(key)} if self.auth_header else {}
+            {"Authorization": self.auth_header.format(clean)}
+            if self.auth_header
+            else {}
         )
 
     def _request_url(self, base_url: str, key: str) -> str:
@@ -497,6 +534,8 @@ class HttpProviderAdapter(ProviderAdapter):
         return None
 
     def _parse_model_item(self, item: Any) -> dict[str, Any] | None:
+        if isinstance(item, dict) and item.get("archived") is True:
+            return None
         mid = item.get("id") if isinstance(item, dict) else str(item)
         if not mid or not is_chat_model(mid, item if isinstance(item, dict) else None):
             return None
@@ -510,7 +549,9 @@ class HttpProviderAdapter(ProviderAdapter):
             "name": format_model_name(mid, disp),
         }
         cw = (
-            item.get("context_window") or item.get("context_length")
+            item.get("context_window")
+            or item.get("context_length")
+            or item.get("max_context_length")
             if isinstance(item, dict)
             else None
         )
@@ -589,6 +630,12 @@ class HttpProviderAdapter(ProviderAdapter):
         }
         return self.chat_url, self._request_headers(key), payload
 
+    def _select_probe_candidates(
+        self, models: list[dict[str, Any]]
+    ) -> list[dict[str, Any]]:
+        """Return candidate slice to actively probe during key verification."""
+        return models[: self.max_probe_candidates]
+
     async def probe_model(
         self, client: httpx.AsyncClient, key: str, model_entry: dict[str, Any]
     ) -> tuple[dict[str, Any] | None, str]:
@@ -616,14 +663,16 @@ class HttpProviderAdapter(ProviderAdapter):
         except Exception:
             return None, "timeout"
 
-    async def verify_models(
+    async def verify_models_with_status(
         self, key: str, models: list[dict[str, Any]]
-    ) -> list[dict[str, Any]]:
+    ) -> tuple[list[dict[str, Any]], str]:
+        _VERIFY_ERROR_HINT.set("")
         if not models or not self.chat_url:
-            return models
-        candidates = models[: self.max_probe_candidates]
+            return models, ""
+        candidates = self._select_probe_candidates(models)
         sem = asyncio.Semaphore(self.probe_concurrency)
         saw_location_block = False
+        err_counts: dict[str, int] = {}
 
         async with httpx.AsyncClient(timeout=self.probe_timeout) as client:
 
@@ -633,6 +682,8 @@ class HttpProviderAdapter(ProviderAdapter):
                     verified_entry, err_code = await self.probe_model(
                         client, key, entry
                     )
+                    if err_code:
+                        err_counts[err_code] = err_counts.get(err_code, 0) + 1
                     if err_code == "location_unsupported":
                         saw_location_block = True
                     return verified_entry
@@ -648,10 +699,29 @@ class HttpProviderAdapter(ProviderAdapter):
                     if res is not None:
                         results.append(res)
         if results:
-            return sort_and_enrich_models(results)
+            _VERIFY_ERROR_HINT.set("")
+            return sort_and_enrich_models(results), ""
         if saw_location_block:
             raise RuntimeError("LOCATION_UNSUPPORTED")
-        return []
+        if err_counts.get("insufficient_quota"):
+            hint = f"{self.name or self.id} billing credits or quota exhausted. Check billing/tier in your {self.name or self.id} console."
+            _VERIFY_ERROR_HINT.set(hint)
+            return [], hint
+        if err_counts.get("invalid_key"):
+            hint = f"{self.name or self.id} rejected chat access for this key. Verify permissions and billing in your console."
+            _VERIFY_ERROR_HINT.set(hint)
+            return [], hint
+        if err_counts.get("timeout"):
+            hint = f"{self.name or self.id} connection test timed out. Click Ping & Refresh to try again."
+            _VERIFY_ERROR_HINT.set(hint)
+            return [], hint
+        return [], ""
+
+    async def verify_models(
+        self, key: str, models: list[dict[str, Any]]
+    ) -> list[dict[str, Any]]:
+        verified, _ = await self.verify_models_with_status(key, models)
+        return verified
 
     async def _fetch_models_response(
         self, url: str, headers: dict[str, str], key: str
@@ -1089,6 +1159,86 @@ class MistralAdapter(HttpProviderAdapter):
     models_url = "https://api.mistral.ai/v1/models"
     chat_url = "https://api.mistral.ai/v1/chat/completions"
     pricing = "Free Tier"
+    # Mistral Free/Experiment keys enforce 1 RPS; avoid 5-wide burst saturation.
+    max_probe_candidates = 10
+    probe_concurrency = 2
+    probe_timeout = 8.0
+    total_verify_timeout = 22.0
+
+    def _request_headers(self, key: str) -> dict[str, str]:
+        return {
+            "Authorization": f"Bearer {(key or '').strip()}",
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        }
+
+    def _parse_model_item(self, item: Any) -> dict[str, Any] | None:
+        if isinstance(item, dict):
+            caps = item.get("capabilities")
+            if isinstance(caps, dict) and caps.get("completion_chat") is False:
+                return None
+            if item.get("archived") is True:
+                return None
+        return super()._parse_model_item(item)
+
+    def _select_probe_candidates(
+        self, models: list[dict[str, Any]]
+    ) -> list[dict[str, Any]]:
+        """Prioritize rolling -latest aliases and distinct families ahead of snapshots."""
+        latest_or_named = [
+            m
+            for m in models
+            if m.get("id", "").endswith("-latest")
+            or not re.search(r"-\d{4}(?:-\d{2})?$", m.get("id", ""))
+        ]
+        snapshots = [m for m in models if m not in latest_or_named]
+        ordered = latest_or_named + snapshots
+        return ordered[: self.max_probe_candidates]
+
+    def _probe_request(
+        self, key: str, model_id: str, *, use_completion_tokens: bool = False
+    ) -> tuple[str, dict[str, str], dict[str, Any]]:
+        # Mistral strictly rejects max_completion_tokens (422) and needs extra headroom for Magistral thinking.
+        is_reasoning = "magistral" in (model_id or "").lower()
+        return (
+            self.chat_url,
+            self._request_headers(key),
+            {
+                "model": model_id,
+                "messages": [{"role": "user", "content": "hi"}],
+                "max_tokens": 64 if is_reasoning else 16,
+            },
+        )
+
+    async def probe_model(
+        self, client: httpx.AsyncClient, key: str, model_entry: dict[str, Any]
+    ) -> tuple[dict[str, Any] | None, str]:
+        url, headers, payload = self._probe_request(key, model_entry["id"])
+        t0 = time.perf_counter()
+        try:
+            r = await client.post(url, headers=headers, json=payload)
+            # Respect Mistral's 1 RPS / transient burst limiter with a brief single backoff before failing.
+            if r.status_code == 429:
+                _, err_code, _ = _normalize_http_response(r.status_code, r.text)
+                if err_code == "rate_limit_exceeded":
+                    await asyncio.sleep(0.75)
+                    r = await client.post(url, headers=headers, json=payload)
+            latency_ms = round((time.perf_counter() - t0) * 1000)
+            if r.status_code == 200:
+                return {**model_entry, "verified": True, "latency_ms": latency_ms}, ""
+            _status, err_code, _ = _normalize_http_response(r.status_code, r.text)
+            if r.status_code == 429 and err_code == "rate_limit_exceeded":
+                return {**model_entry, "verified": True, "latency_ms": latency_ms}, ""
+            logger.debug(
+                "[Mistral Probe] model={} status={} code={} body={}",
+                model_entry["id"],
+                r.status_code,
+                err_code,
+                (r.text or "")[:160],
+            )
+            return None, err_code
+        except Exception:
+            return None, "timeout"
 
 
 class DeepSeekAdapter(HttpProviderAdapter):

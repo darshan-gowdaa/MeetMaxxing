@@ -219,7 +219,7 @@ export default function ApiKeysPage() {
               <div id="configured-providers" className="flex flex-col gap-3 scroll-mt-24">
                 <div className="flex flex-col gap-1 px-1">
                   <div className="flex items-center gap-2">
-                    <RiKey2Line className="w-4 h-4 text-text-muted" aria-hidden="true" />
+                    <RiKey2Line className="w-4 h-4 text-primary" aria-hidden="true" />
                     <M3eHeading variant="title" size="medium" level={2} className="text-text font-medium">
                       Configured providers
                     </M3eHeading>
@@ -230,10 +230,10 @@ export default function ApiKeysPage() {
                 </div>
                 <M3eCard
                   variant="filled"
-                  className="rounded-[24px] overflow-hidden block"
+                  className="rounded-[24px] overflow-hidden block border border-border-strong/50"
                   style={{
                     ["--m3e-card-shape" as string]: "24px",
-                    ["--m3e-filled-card-container-color" as string]: "var(--surface-container-low)",
+                    ["--m3e-filled-card-container-color" as string]: "color-mix(in srgb, var(--primary-container) 12%, var(--surface-container-low))",
                   }}
                 >
                   {[...providers]
@@ -263,7 +263,7 @@ export default function ApiKeysPage() {
               <div id="available-providers" className="flex flex-col gap-3 scroll-mt-24">
                 <div className="flex flex-col gap-1 px-1">
                   <div className="flex items-center gap-2">
-                    <RiPlugLine className="w-4 h-4 text-text-muted" aria-hidden="true" />
+                    <RiPlugLine className="w-4 h-4 text-primary" aria-hidden="true" />
                     <M3eHeading variant="title" size="medium" level={2} className="text-text font-medium">
                       {keys.length > 0 ? "Available providers" : "Connect a provider"}
                     </M3eHeading>

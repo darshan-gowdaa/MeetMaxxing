@@ -41,6 +41,8 @@ from ..services.api_keys_adapters import (
     _normalize_http_response,
     format_model_name,
     get_cached_models,
+    get_verify_error_hint,
+    clear_verify_error_hint,
     is_chat_model,
     set_cached_models,
     sort_and_enrich_models,
@@ -153,6 +155,7 @@ class ApiKeyManager:
             cached = get_cached_models(cache_key)
             if cached is not None:
                 return cached
+        clear_verify_error_hint()
         try:
             sig = inspect.signature(provider.fetch_models)
             if "verify" in sig.parameters:
@@ -262,11 +265,11 @@ async def post_fetch_models(
     provider = REGISTRY.get(provider_id)
     if not provider:
         raise HTTPException(404, "Unsupported AI provider.")
-    return {
-        "models": await ApiKeyManager.fetch_models_cached(
-            provider, provider_id, api_key, verify=verify, user_id=user["user_id"]
-        )
-    }
+    models = await ApiKeyManager.fetch_models_cached(
+        provider, provider_id, api_key, verify=verify, user_id=user["user_id"]
+    )
+    hint = get_verify_error_hint() if verify and not models else ""
+    return {"models": models, **({"error": hint} if hint else {})}
 
 
 async def _fetch_user_models_for_provider(
@@ -318,7 +321,12 @@ async def _fetch_user_models_for_provider(
     models = await ApiKeyManager.fetch_models_cached(
         provider, pid, plaintext_key, verify=verify, refresh=refresh, user_id=user_id
     )
-    return {"models": models, "verified": verify}
+    hint = get_verify_error_hint() if verify and not models else ""
+    return {
+        "models": models,
+        "verified": verify,
+        **({"error": hint} if hint else {}),
+    }
 
 
 @router.get("/models")

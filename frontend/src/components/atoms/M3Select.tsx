@@ -141,8 +141,8 @@ export function M3Select<T extends string | number = string>({
         disabled={disabled}
         onClick={() => !disabled && setIsOpen((prev) => !prev)}
         onKeyDown={handleKeyDown}
-        className={`w-full bg-surface-container-high/60 hover:bg-surface-container-high border border-outline-variant/40 rounded-[20px] px-5 py-4 text-sm font-medium text-text flex items-center justify-between gap-3 text-left transition-all duration-200 outline-none focus:border-primary focus:ring-2 focus:ring-primary/20 active:scale-[0.99] disabled:opacity-50 disabled:cursor-not-allowed ${
-          isOpen ? "border-primary bg-surface-container-high ring-2 ring-primary/10" : ""
+        className={`w-full bg-primary-container/10 hover:bg-primary-container/18 border border-primary/25 rounded-[20px] px-5 py-4 text-sm font-medium text-text flex items-center justify-between gap-3 text-left transition-all duration-200 outline-none focus:border-primary focus:ring-2 focus:ring-primary/20 active:scale-[0.99] disabled:opacity-50 disabled:cursor-not-allowed ${
+          isOpen ? "border-primary bg-primary-container/20 ring-2 ring-primary/15" : ""
         }`}
       >
         <div className="flex items-center gap-3 min-w-0 flex-1">
@@ -180,7 +180,7 @@ export function M3Select<T extends string | number = string>({
               bottom: coords.openUp ? window.innerHeight - coords.top : undefined,
               zIndex: 9999,
             }}
-            className="bg-surface-container-high/95 backdrop-blur-xl rounded-[20px] border border-outline-variant/30 shadow-2xl p-2 max-h-64 overflow-y-auto hide-scrollbar animate-in fade-in zoom-in-95 duration-150"
+            className="bg-surface-container-low/95 backdrop-blur-xl rounded-[20px] border border-primary/25 shadow-2xl p-2 max-h-64 overflow-y-auto hide-scrollbar animate-in fade-in zoom-in-95 duration-150"
           >
             {options.length === 0 ? (
               <div className="px-4 py-3 text-xs text-text-muted text-center">

@@ -9,6 +9,7 @@ import {
   RiCpuLine,
   RiRefreshLine,
   RiErrorWarningLine,
+  RiCheckLine,
 } from "@remixicon/react";
 import { ApiKey, DiscoveredModel, Provider } from "../../types";
 import { authFetch } from "@/lib/api";
@@ -19,7 +20,6 @@ import { M3eCard } from "@m3e/react/card";
 import { M3eButton } from "@m3e/react/button";
 import { M3eDivider } from "@m3e/react/divider";
 import { M3eHeading } from "@m3e/react/heading";
-import { M3eFilterChip, M3eFilterChipSet } from "@m3e/react/chips";
 import { M3Select } from "@/components/atoms/M3Select";
 import { Md3LoadingIndicator } from "@/components/atoms/Md3Loading";
 
@@ -220,8 +220,9 @@ export function ModelSelection({
 
         setDynamicModels((prev) => ({ ...prev, [providerId]: parsed }));
         if (parsed.length === 0) {
+          const serverHint = typeof data?.error === "string" ? data.error.trim() : "";
           setModelFetchError(
-            "No working models responded to the connection test for this key."
+            serverHint || "No working models responded to the connection test for this key."
           );
         }
       } catch (err: unknown) {
@@ -348,17 +349,17 @@ export function ModelSelection({
   return (
     <M3eCard
       variant="filled"
-      className="relative z-20 rounded-[24px] block w-full"
+      className="relative z-20 rounded-[24px] block w-full border border-border-strong/60"
       style={{
         ["--m3e-card-shape" as string]: "24px",
-        ["--m3e-filled-card-container-color" as string]: "var(--surface-container-low)",
+        ["--m3e-filled-card-container-color" as string]: "color-mix(in srgb, var(--primary-container) 12%, var(--surface-container-low))",
       }}
     >
       <div className="p-6 sm:p-8 flex flex-col gap-6">
         {/* Header bar */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 min-h-[48px]">
           <div className="flex items-center gap-3.5 min-w-0">
-            <div className="w-10 h-10 rounded-xl bg-surface-container-high border border-outline-variant/40 text-text flex items-center justify-center shrink-0">
+            <div className="w-10 h-10 rounded-xl bg-primary-container border border-primary/25 text-on-primary-container flex items-center justify-center shrink-0">
               <RiCpuLine className="w-5 h-5" aria-hidden="true" />
             </div>
             <div className="flex flex-col gap-0.5 min-w-0">
@@ -373,18 +374,18 @@ export function ModelSelection({
 
           <div className="shrink-0 self-start sm:self-auto flex items-center">
             {isSmart ? (
-              <span className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-medium bg-surface-container-high text-text border border-outline-variant/50">
+              <span className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full text-xs font-medium bg-primary-container text-on-primary-container border border-primary/25">
                 <span className="w-1.5 h-1.5 rounded-full bg-primary" />
                 <span>Automatic routing</span>
               </span>
             ) : !hasAnyUsableKey ? (
-              <span className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-medium bg-risk-container text-on-risk-container border border-risk/30">
+              <span className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full text-xs font-medium bg-risk-container text-on-risk-container border border-risk/30">
                 <RiErrorWarningLine className="w-4 h-4" aria-hidden="true" />
                 <span>Key required</span>
               </span>
             ) : (
-              <span className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-medium bg-surface-container-high text-text border border-outline-variant/50">
-                <span className="w-1.5 h-1.5 rounded-full bg-success" />
+              <span className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full text-xs font-medium bg-primary-container text-on-primary-container border border-primary/30">
+                <span className="w-1.5 h-1.5 rounded-full bg-primary" />
                 <span className="truncate max-w-[220px] font-mono tabular-nums">
                   {getProviderName(selectedProvider)} · {activeModel?.name || modelId || "Auto"}
                 </span>
@@ -406,15 +407,15 @@ export function ModelSelection({
               onClick={() => void updatePrefs({ mode: "smart" })}
               className={`flex items-start gap-4 p-5 rounded-2xl border text-left cursor-pointer transition-colors min-h-[104px] ${
                 isSmart
-                  ? "bg-surface-container-high border-primary/70 text-text ring-1 ring-primary/40"
-                  : "bg-surface-container border-outline-variant/40 text-text-muted hover:bg-surface-container-high/60"
+                  ? "bg-primary-container/30 border-primary/70 text-text ring-1 ring-primary/30"
+                  : "bg-surface-container/70 border-border text-text-muted hover:bg-primary-container/15"
               }`}
             >
               <div
                 className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 transition-colors ${
                   isSmart
                     ? "bg-primary text-on-primary"
-                    : "bg-surface-container-highest text-text-muted"
+                    : "bg-primary-container/40 text-on-primary-container"
                 }`}
               >
                 <RiSparklingFill className="w-4 h-4" aria-hidden="true" />
@@ -422,7 +423,7 @@ export function ModelSelection({
               <div className="flex-1 min-w-0 pr-2">
                 <div className="flex items-center gap-2 mb-1">
                   <span className="font-medium text-[15px] text-text">Automatic</span>
-                  <span className="text-xs font-mono text-text-muted">Built-in</span>
+                  <span className="text-xs font-mono text-primary">Built-in</span>
                 </div>
                 <p className="text-xs text-text-muted leading-relaxed">
                   Selects healthy models across MeetMaxxing providers with automatic failover.
@@ -430,7 +431,7 @@ export function ModelSelection({
               </div>
               <div
                 className={`w-5 h-5 rounded-full flex items-center justify-center shrink-0 mt-0.5 border-2 transition-colors ${
-                  isSmart ? "border-primary bg-primary" : "border-outline bg-transparent"
+                  isSmart ? "border-primary bg-primary" : "border-primary/40 bg-transparent"
                 }`}
               >
                 {isSmart && <div className="w-2 h-2 rounded-full bg-on-primary" />}
@@ -442,15 +443,15 @@ export function ModelSelection({
               onClick={() => void updatePrefs({ mode: "manual" })}
               className={`flex items-start gap-4 p-5 rounded-2xl border text-left cursor-pointer transition-colors min-h-[104px] ${
                 !isSmart
-                  ? "bg-surface-container-high border-primary/70 text-text ring-1 ring-primary/40"
-                  : "bg-surface-container border-outline-variant/40 text-text-muted hover:bg-surface-container-high/60"
+                  ? "bg-primary-container/30 border-primary/70 text-text ring-1 ring-primary/30"
+                  : "bg-surface-container/70 border-border text-text-muted hover:bg-primary-container/15"
               }`}
             >
               <div
                 className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 transition-colors ${
                   !isSmart
                     ? "bg-primary text-on-primary"
-                    : "bg-surface-container-highest text-text-muted"
+                    : "bg-primary-container/40 text-on-primary-container"
                 }`}
               >
                 <RiKey2Fill className="w-4 h-4" aria-hidden="true" />
@@ -458,7 +459,7 @@ export function ModelSelection({
               <div className="flex-1 min-w-0 pr-2">
                 <div className="flex items-center gap-2 mb-1">
                   <span className="font-medium text-[15px] text-text">Custom key</span>
-                  <span className="text-xs font-mono text-text-muted">BYOK</span>
+                  <span className="text-xs font-mono text-primary">BYOK</span>
                 </div>
                 <p className="text-xs text-text-muted leading-relaxed">
                   Routes chat, memory search, and summaries strictly through your connected key.
@@ -466,7 +467,7 @@ export function ModelSelection({
               </div>
               <div
                 className={`w-5 h-5 rounded-full flex items-center justify-center shrink-0 mt-0.5 border-2 transition-colors ${
-                  !isSmart ? "border-primary bg-primary" : "border-outline bg-transparent"
+                  !isSmart ? "border-primary bg-primary" : "border-primary/40 bg-transparent"
                 }`}
               >
                 {!isSmart && <div className="w-2 h-2 rounded-full bg-on-primary" />}
@@ -479,17 +480,17 @@ export function ModelSelection({
 
         {/* Configuration / Model selection body */}
         {isSmart ? (
-          <div className="flex items-center gap-3.5 p-4 rounded-2xl bg-surface-container border border-outline-variant/40 min-h-[72px]">
-            <RiInformationLine className="w-4 h-4 text-text-muted shrink-0" aria-hidden="true" />
-            <p className="text-xs sm:text-[13px] text-text-muted leading-relaxed">
+          <div className="flex items-center gap-3.5 p-4 rounded-2xl bg-primary-container/20 border border-primary/25 min-h-[72px]">
+            <RiInformationLine className="w-4 h-4 text-primary shrink-0" aria-hidden="true" />
+            <p className="text-xs sm:text-[13px] text-text leading-relaxed">
               MeetMaxxing routes requests automatically with failover. Switch to{" "}
-              <strong className="font-medium text-text">Custom key</strong> to bind your own API credential and model.
+              <strong className="font-medium text-primary">Custom key</strong> to bind your own API credential and model.
             </p>
           </div>
         ) : !hasAnyUsableKey ? (
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-5 rounded-2xl bg-surface-container border border-outline-variant/50 min-h-[88px]">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-5 rounded-2xl bg-primary-container/20 border border-primary/30 min-h-[88px]">
             <div className="flex items-start gap-3">
-              <RiErrorWarningLine className="w-4 h-4 text-warning shrink-0 mt-0.5" aria-hidden="true" />
+              <RiErrorWarningLine className="w-4 h-4 text-primary shrink-0 mt-0.5" aria-hidden="true" />
               <div className="text-xs sm:text-[13px] leading-relaxed">
                 <p className="font-medium text-text mb-0.5">Configure a provider key</p>
                 <p className="text-text-muted">
@@ -511,47 +512,103 @@ export function ModelSelection({
           </div>
         ) : (
           <div className="flex flex-col gap-5">
-            {/* Provider strip */}
-            <div className="flex flex-col gap-2.5">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-medium text-text-muted">Provider</span>
-                <span className="text-xs font-mono tabular-nums text-text-muted">
-                  {keys.length} {keys.length === 1 ? "key" : "keys"} connected
-                </span>
-              </div>
-              <M3eFilterChipSet className="min-h-[36px] flex flex-wrap gap-2">
-                {(providerTabs.length > 0 ? providerTabs : ALL_SUPPORTED_PROVIDERS).map((pId) => {
-                  const hasKey = keys.some(
-                    (k) => k.provider_id === pId && k.status !== "invalid"
-                  );
-                  const isSelected = selectedProvider === pId;
+            {/* Provider grid selector */}
+            {(() => {
+              const providerList = providerTabs.length > 0 ? providerTabs : ALL_SUPPORTED_PROVIDERS;
+              const connectedProvidersCount = providerList.filter((pId) =>
+                keys.some((k) => k.provider_id === pId && k.status !== "invalid")
+              ).length;
 
-                  return (
-                    <M3eFilterChip
-                      key={pId}
-                      variant="outlined"
-                      selected={isSelected}
-                      onClick={() => setSelectedProvider(pId)}
-                    >
-                      <span>{getProviderName(pId)}</span>
-                      {hasKey && (
-                        <span
-                          slot="trailing-icon"
-                          className={`w-1.5 h-1.5 rounded-full ${
-                            isSelected ? "bg-primary" : "bg-success"
+              return (
+                <div className="flex flex-col gap-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-medium text-text-muted">Provider</span>
+                    <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-mono tabular-nums bg-primary-container/60 text-on-primary-container border border-primary/20">
+                      <span className="w-1.5 h-1.5 rounded-full bg-primary" />
+                      {connectedProvidersCount} of {providerList.length} connected
+                    </span>
+                  </div>
+                  <div
+                    className="grid grid-cols-2 sm:grid-cols-4 gap-3"
+                    role="radiogroup"
+                    aria-label="AI provider"
+                  >
+                    {providerList.map((pId) => {
+                      const matchedKey =
+                        keys.find(
+                          (k) =>
+                            k.provider_id === pId &&
+                            k.is_default_for_provider &&
+                            k.status !== "invalid"
+                        ) ||
+                        keys.find((k) => k.provider_id === pId && k.status !== "invalid") ||
+                        null;
+                      const isConnected = Boolean(matchedKey);
+                      const isSelected = selectedProvider === pId;
+
+                      return (
+                        <button
+                          key={pId}
+                          type="button"
+                          role="radio"
+                          aria-checked={isSelected}
+                          onClick={() => setSelectedProvider(pId)}
+                          className={`group flex items-center justify-between gap-2 p-3 rounded-2xl border text-left cursor-pointer transition-colors min-h-[60px] ${
+                            isSelected
+                              ? "bg-primary-container/35 border-primary/70 ring-1 ring-primary/30 text-text"
+                              : isConnected
+                              ? "bg-primary-container/12 border-primary/25 text-text hover:bg-primary-container/22 hover:border-primary/45"
+                              : "bg-surface-container/50 border-border text-text-muted hover:bg-primary-container/10 hover:border-primary/30 hover:text-text"
                           }`}
-                        />
-                      )}
-                    </M3eFilterChip>
-                  );
-                })}
-              </M3eFilterChipSet>
-            </div>
+                        >
+                          <div className="min-w-0 flex flex-col gap-0.5">
+                            <span
+                              className={`text-[13px] font-medium truncate ${
+                                isSelected || isConnected ? "text-text" : "text-text-muted group-hover:text-text"
+                              }`}
+                            >
+                              {getProviderName(pId)}
+                            </span>
+                            {matchedKey ? (
+                              <span className="text-[11px] font-mono tabular-nums text-primary truncate">
+                                {matchedKey.status === "rate_limited"
+                                  ? "Limited"
+                                  : matchedKey.status === "unchecked"
+                                  ? "Pending"
+                                  : "Ready"}{" "}
+                                · ••{matchedKey.last4}
+                              </span>
+                            ) : (
+                              <span className="text-[11px] text-text-muted/65 truncate">
+                                Connect key
+                              </span>
+                            )}
+                          </div>
+                          <div className="shrink-0 flex items-center justify-center w-5 h-5">
+                            {isSelected ? (
+                              <span className="w-5 h-5 rounded-full bg-primary text-on-primary flex items-center justify-center">
+                                <RiCheckLine className="w-3.5 h-3.5" aria-hidden="true" />
+                              </span>
+                            ) : isConnected ? (
+                              <span
+                                className={`w-2 h-2 rounded-full ${
+                                  matchedKey?.status === "rate_limited" ? "bg-warning" : "bg-success"
+                                }`}
+                              />
+                            ) : null}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })()}
 
             {!hasKeyForSelectedProvider ? (
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-5 rounded-2xl bg-surface-container border border-outline-variant/40 text-xs min-h-[88px]">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-5 rounded-2xl bg-primary-container/15 border border-primary/25 text-xs min-h-[88px]">
                 <div className="flex items-center gap-2.5 text-text-muted">
-                  <RiInformationLine className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <RiInformationLine className="w-4 h-4 text-primary shrink-0" aria-hidden="true" />
                   <span>
                     No working key configured for{" "}
                     <strong className="font-medium text-text">{getProviderName(selectedProvider)}</strong>. Connect a key below to rank live models.
@@ -567,7 +624,7 @@ export function ModelSelection({
             ) : (
               <div className="grid grid-cols-1 lg:grid-cols-[1.35fr_1fr] gap-4 items-stretch">
                 {/* Left card: Live model selector */}
-                <div className="p-5 rounded-2xl bg-surface-container border border-outline-variant/40 flex flex-col justify-between gap-3 min-h-[148px]">
+                <div className="p-5 rounded-2xl bg-primary-container/12 border border-primary/20 flex flex-col justify-between gap-3 min-h-[148px]">
                   <div className="flex items-center justify-between gap-3">
                     <label htmlFor="model-select" className="text-xs font-medium text-text-muted">
                       Preferred model
@@ -581,7 +638,7 @@ export function ModelSelection({
                       title="Ping all available models to verify working ones"
                     >
                       {loadingModels ? (
-                        <Md3LoadingIndicator slot="icon" size="xs" className="text-primary" />
+                        <Md3LoadingIndicator slot="icon" size="xs" className="text-on-primary-container" />
                       ) : (
                         <RiRefreshLine slot="icon" className="w-3.5 h-3.5" aria-hidden="true" />
                       )}
@@ -654,12 +711,12 @@ export function ModelSelection({
                   </div>
                 </div>
 
-                {/* Right card: Quiet instrument readout for active model */}
-                <div className="p-5 rounded-2xl bg-surface-container border border-outline-variant/40 flex flex-col justify-between gap-3 min-h-[148px]">
+                {/* Right card: Blue-tonal active model readout */}
+                <div className="p-5 rounded-2xl bg-primary-container/18 border border-primary/25 flex flex-col justify-between gap-3 min-h-[148px]">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-medium text-text-muted">Active model details</span>
                     {activeModel?.intelligence_tier && (
-                      <span className="px-2 py-0.5 rounded-md bg-surface-container-high text-text text-[11px] font-medium border border-outline-variant/40">
+                      <span className="px-2.5 py-0.5 rounded-full bg-primary-container text-on-primary-container text-[11px] font-medium border border-primary/25">
                         {activeModel.intelligence_tier}
                       </span>
                     )}
@@ -669,12 +726,12 @@ export function ModelSelection({
                     <span className="text-[15px] font-medium text-text truncate">
                       {activeModel?.name || modelId || "None selected"}
                     </span>
-                    <span className="text-xs font-mono text-text-muted truncate">
+                    <span className="text-xs font-mono text-primary/90 truncate">
                       {activeModel?.id || modelId || "—"}
                     </span>
                   </div>
 
-                  <div className="grid grid-cols-2 gap-3 pt-2 border-t border-outline-variant/30 text-xs">
+                  <div className="grid grid-cols-2 gap-3 pt-2 border-t border-primary/20 text-xs">
                     <div className="flex flex-col gap-0.5">
                       <span className="text-text-muted">Context</span>
                       <span className="font-mono tabular-nums text-text">
@@ -683,7 +740,7 @@ export function ModelSelection({
                     </div>
                     <div className="flex flex-col gap-0.5">
                       <span className="text-text-muted">Probe latency</span>
-                      <span className="font-mono tabular-nums text-text">
+                      <span className="font-mono tabular-nums text-primary font-medium">
                         {typeof activeModel?.latency_ms === "number"
                           ? `${activeModel.latency_ms} ms`
                           : "—"}

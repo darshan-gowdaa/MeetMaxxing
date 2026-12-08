@@ -190,3 +190,137 @@ async def test_generate_content_byok_flow_and_google_thought_filtering(monkeypat
 
     # Confirm byok module still exports resolve_user_byok
     assert callable(byok.resolve_user_byok)
+
+
+@pytest.mark.asyncio
+async def test_mistral_filtering_retry_402_and_reasoning_content(monkeypatch):
+    from backend.core import llm_fallback
+    from backend.services.api_keys_adapters import get_verify_error_hint
+
+    mistral = REGISTRY["mistral"]
+
+    async def _fake_get(self, url, headers=None):
+        return httpx.Response(
+            200,
+            json={
+                "data": [
+                    {
+                        "id": "mistral-embed",
+                        "capabilities": {"completion_chat": False},
+                        "max_context_length": 8192,
+                    },
+                    {
+                        "id": "mistral-ocr-2505",
+                        "capabilities": {"completion_chat": False},
+                        "max_context_length": 32768,
+                    },
+                    {
+                        "id": "archived-chat-model",
+                        "capabilities": {"completion_chat": True},
+                        "archived": True,
+                        "max_context_length": 32768,
+                    },
+                    {
+                        "id": "mistral-small-2501",
+                        "capabilities": {"completion_chat": True},
+                        "max_context_length": 32768,
+                    },
+                    {
+                        "id": "mistral-large-latest",
+                        "capabilities": {"completion_chat": True},
+                        "max_context_length": 131072,
+                    },
+                    {
+                        "id": "magistral-small-latest",
+                        "capabilities": {"completion_chat": True},
+                        "max_context_length": 40960,
+                    },
+                ]
+            },
+            request=httpx.Request("GET", url),
+        )
+
+    post_attempts: dict[str, int] = {}
+
+    async def _fake_post(self, url, headers=None, json=None):
+        model_id = (json or {}).get("model", "")
+        assert "max_completion_tokens" not in (json or {})
+        post_attempts[model_id] = post_attempts.get(model_id, 0) + 1
+        # Simulate 1 RPS burst 429 on first attempt followed by 200 on backoff retry
+        if model_id == "mistral-large-latest" and post_attempts[model_id] == 1:
+            return httpx.Response(
+                429,
+                json={
+                    "message": "Requests rate limit exceeded",
+                    "type": "rate_limited",
+                },
+                request=httpx.Request("POST", url),
+            )
+        return httpx.Response(
+            200, json={"id": "ok"}, request=httpx.Request("POST", url)
+        )
+
+    monkeypatch.setattr(httpx.AsyncClient, "get", _fake_get)
+    monkeypatch.setattr(httpx.AsyncClient, "post", _fake_post)
+
+    verified = await mistral.fetch_models("mistral-test-key", verify=True)
+    ids = [m["id"] for m in verified]
+    assert "mistral-embed" not in ids
+    assert "mistral-ocr-2505" not in ids
+    assert "archived-chat-model" not in ids
+    assert "mistral-large-latest" in ids
+    assert "magistral-small-latest" in ids
+    large_entry = next(m for m in verified if m["id"] == "mistral-large-latest")
+    assert large_entry["context_window"] == 131072
+
+    # When Mistral returns 402 Payment Required on chat probes, surface billing error hint cleanly
+    async def _fake_post_402(self, url, headers=None, json=None):
+        return httpx.Response(
+            402,
+            json={"message": "Payment required for API chat access"},
+            request=httpx.Request("POST", url),
+        )
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", _fake_post_402)
+    empty_models = await mistral.fetch_models("mistral-free-mode-key", verify=True)
+    assert empty_models == []
+    assert (
+        "billing" in get_verify_error_hint().lower()
+        or "payment" in get_verify_error_hint().lower()
+    )
+
+    # Verify Magistral reasoning block array message.content does not crash .strip()
+    class _FakeHttp:
+        @staticmethod
+        async def post(url, headers=None, json=None, timeout=None):
+            return httpx.Response(
+                200,
+                json={
+                    "choices": [
+                        {
+                            "message": {
+                                "role": "assistant",
+                                "content": [
+                                    {"type": "thinking", "thinking": "step 1"},
+                                    {"type": "text", "text": "Final Mistral answer"},
+                                ],
+                            }
+                        }
+                    ]
+                },
+                request=httpx.Request("POST", url),
+            )
+
+    text, status, err = await llm_fallback._call_openai_compat_detailed(
+        _FakeHttp(),
+        "https://api.mistral.ai/v1/chat/completions",
+        "mistral-test-key",
+        "magistral-small-latest",
+        [{"role": "user", "content": "hi"}],
+        0.2,
+        128,
+        False,
+    )
+    assert status == 200
+    assert err is None
+    assert text == "Final Mistral answer"

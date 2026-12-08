@@ -187,9 +187,19 @@ async def _call_openai_compat_detailed(
                 )
 
         if res.status_code == 200:
-            text = (
+            raw_content = (
                 res.json().get("choices", [{}])[0].get("message", {}).get("content", "")
             )
+            if isinstance(raw_content, list):
+                text = "".join(
+                    str(part.get("text", ""))
+                    for part in raw_content
+                    if isinstance(part, dict)
+                    and part.get("type") != "thinking"
+                    and part.get("text")
+                )
+            else:
+                text = str(raw_content or "")
             return (
                 (text.strip() if text else None),
                 200,
