@@ -181,15 +181,15 @@ def _close_stale_active_meetings_sync(
     supabase, org_id: str, user_id: str, max_age_hours: int = 8
 ) -> list[dict]:
     """Close abandoned active meetings older than max_age_hours and return still-active rows."""
-    res = (
+    q = (
         supabase.table("meetings")
         .select("*")
         .eq("org_id", org_id)
         .eq("status", "active")
-        .order("start_at", desc=True)
-        .limit(20)
-        .execute()
     )
+    if user_id:
+        q = q.eq("user_id", user_id)
+    res = q.order("start_at", desc=True).limit(200).execute()
     rows = res.data or []
     now = datetime.now(UTC)
     still_active = []
@@ -252,7 +252,7 @@ async def create_meeting_record(
 ) -> dict:
     """Create a meeting record in Supabase (reusing an existing active row for the same Meet code)."""
     import asyncio
-    from ..core.redis_client import set_meeting_alias
+    from ..core.redis_client import clear_meeting_alias, set_meeting_alias
 
     final_title = generate_meeting_title(title, google_meet_link)
     clean_code = (
@@ -268,6 +268,7 @@ async def create_meeting_record(
             for row in active_rows:
                 if (
                     row.get("google_meet_link") == clean_code
+                    and not row.get("end_at")
                     and (
                         not user_id
                         or not row.get("user_id")
@@ -308,6 +309,7 @@ async def create_meeting_record(
             raise
 
     if clean_code:
+        await clear_meeting_alias(clean_code, "", org_id=org_id)
         await set_meeting_alias(meeting_id, clean_code, org_id=org_id)
 
     return result.data[0] if result.data else {}

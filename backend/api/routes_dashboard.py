@@ -29,7 +29,7 @@ async def list_meetings(
         lambda: (
             supabase.table("meetings")
             .select(
-                "id, title, start_at, end_at, summary, status, attendees, guardrail_score",
+                "id, title, start_at, end_at, summary, status, attendees, guardrail_score, google_meet_link",
                 count="exact",
             )
             .eq("org_id", user["org_id"])
@@ -52,7 +52,7 @@ async def list_meetings(
                 lambda: (
                     supabase.table("meetings")
                     .select(
-                        "id, title, start_at, end_at, summary, status, attendees, guardrail_score",
+                        "id, title, start_at, end_at, summary, status, attendees, guardrail_score, google_meet_link",
                         count="exact",
                     )
                     .eq("org_id", user["org_id"])

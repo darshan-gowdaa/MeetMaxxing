@@ -113,6 +113,27 @@ async def set_meeting_alias(id1: str, id2: str, org_id: str | None = None) -> No
     await r.set(f"meeting_alias:{prefix}{id2}", id1, ex=TRANSCRIPT_TTL)
 
 
+async def clear_meeting_alias(
+    id1: str, id2: str = "", org_id: str | None = None
+) -> None:
+    """Remove Redis meeting alias and stale code transcript buffer so rejoined rooms start clean."""
+    r = await _get_redis()
+    prefix = _key_prefix(org_id)
+    for mid in (id1, id2):
+        if not mid:
+            continue
+        alias_key = f"meeting_alias:{prefix}{mid}"
+        existing_alias = await r.get(alias_key)
+        await r.delete(alias_key)
+        if existing_alias:
+            await r.delete(f"meeting_alias:{prefix}{existing_alias}")
+    # Also drop bare code-keyed transcript buffer when explicitly clearing a meet code
+    if id1 and "-" in id1 and len(id1) < 32:
+        await r.delete(f"transcript:{prefix}{id1}")
+    if id2 and "-" in id2 and len(id2) < 32:
+        await r.delete(f"transcript:{prefix}{id2}")
+
+
 async def append_transcript_chunk(
     meeting_id: str, chunk: dict, org_id: str | None = None
 ) -> None:

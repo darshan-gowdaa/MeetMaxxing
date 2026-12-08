@@ -12,7 +12,7 @@ from datetime import UTC, datetime
 
 from ..agents.orchestrator import AgentTrigger, dispatch
 from ..core.database import ensure_meeting_record, get_supabase_admin
-from ..core.redis_client import get_full_transcript
+from ..core.redis_client import clear_meeting_alias, get_full_transcript
 from ..core.utils import generate_meeting_title, is_valid_uuid
 from ..memory.embeddings import chunk_transcript, embed_batch
 from ..memory.qdrant_client import delete_meeting_memories, upsert_memories
@@ -601,6 +601,13 @@ async def run_end_pipeline(
             _send_slack_recap(),
             return_exceptions=True,
         )
+        if google_code or target_id:
+            try:
+                await clear_meeting_alias(
+                    google_code or "", target_id or "", org_id=org_id
+                )
+            except Exception:
+                pass
 
     except Exception as e:
         logger.error(

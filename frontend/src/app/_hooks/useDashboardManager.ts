@@ -7,10 +7,14 @@ import type { Meeting } from "@/types";
 
 const MEETINGS_CACHE_KEY = "meetmaxxing_cached_meetings";
 
-function getCachedMeetings(): Meeting[] | null {
-  if (typeof window === "undefined") return null;
+function cacheKeyFor(userId?: string | null): string {
+  return userId ? `${MEETINGS_CACHE_KEY}:${userId}` : MEETINGS_CACHE_KEY;
+}
+
+function getCachedMeetings(userId?: string | null): Meeting[] | null {
+  if (typeof window === "undefined" || !userId) return null;
   try {
-    const raw = localStorage.getItem(MEETINGS_CACHE_KEY);
+    const raw = localStorage.getItem(cacheKeyFor(userId));
     if (!raw) return null;
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) && parsed.length > 0 ? parsed : null;
@@ -19,10 +23,10 @@ function getCachedMeetings(): Meeting[] | null {
   }
 }
 
-function setCachedMeetings(meetings: Meeting[]) {
-  if (typeof window === "undefined") return;
+function setCachedMeetings(meetings: Meeting[], userId?: string | null) {
+  if (typeof window === "undefined" || !userId) return;
   try {
-    localStorage.setItem(MEETINGS_CACHE_KEY, JSON.stringify(meetings));
+    localStorage.setItem(cacheKeyFor(userId), JSON.stringify(meetings));
   } catch {}
 }
 
@@ -44,14 +48,19 @@ export function useDashboardManager() {
   const [editTarget, setEditTarget] = useState<Meeting | null>(null);
   const [editBusy, setEditBusy] = useState(false);
 
+  const userId = session?.user?.id || null;
+
   useEffect(() => {
-    const cached = getCachedMeetings();
+    const cached = getCachedMeetings(userId);
     if (cached && cached.length > 0) {
       setMeetings(cached);
       meetingsCountRef.current = cached.length;
       setLoading(false);
+    } else if (!userId) {
+      setMeetings([]);
+      meetingsCountRef.current = 0;
     }
-  }, []);
+  }, [userId]);
 
   const load = useCallback((token?: string) => {
     if (meetingsCountRef.current === 0) {
@@ -65,7 +74,7 @@ export function useDashboardManager() {
           ? data.meetings
           : [];
         setMeetings(list);
-        setCachedMeetings(list);
+        setCachedMeetings(list, userId);
       })
       .catch((err) => {
         showMessage(err.message || "Failed to load meetings", {
@@ -74,7 +83,7 @@ export function useDashboardManager() {
         });
       })
       .finally(() => setLoading(false));
-  }, [showMessage]);
+  }, [showMessage, userId]);
 
   useEffect(() => {
     if (authLoading) return;

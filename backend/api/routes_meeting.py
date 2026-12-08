@@ -69,9 +69,10 @@ async def end_meeting(
     except Exception:
         pass
 
+    canonical_id = rec.get("id") or meeting_id
     background_tasks.add_task(
         _run_end_pipeline,
-        meeting_id=meeting_id,
+        meeting_id=canonical_id,
         title=req.title,
         attendees=req.attendees,
         max_participants=req.max_participants,
@@ -79,7 +80,7 @@ async def end_meeting(
         org_id=user["org_id"],
         user_id=user["user_id"],
     )
-    return {"status": "processing", "meeting_id": meeting_id}
+    return {"status": "processing", "meeting_id": canonical_id}
 
 
 @router.post("/{meeting_id}/reprocess")

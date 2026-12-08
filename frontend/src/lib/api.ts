@@ -76,11 +76,16 @@ export function isColdStartError(err: unknown): boolean {
 export type MeetingsApiResponse = Meeting[] | { meetings?: Meeting[] } | null;
 
 let activeMeetingsPromise: Promise<MeetingsApiResponse> | null = null;
+let activeMeetingsToken: string | undefined;
+let activeMeetingsReqId: symbol | null = null;
 
 export async function fetchMeetings(token?: string): Promise<MeetingsApiResponse> {
-  if (activeMeetingsPromise) return activeMeetingsPromise;
+  if (activeMeetingsPromise && activeMeetingsToken === token) return activeMeetingsPromise;
 
-  activeMeetingsPromise = (async () => {
+  const reqId = Symbol("fetchMeetings");
+  activeMeetingsToken = token;
+  activeMeetingsReqId = reqId;
+  const p = (async () => {
     try {
       const authToken = await getToken(token);
       if (!authToken) return [];
@@ -92,11 +97,16 @@ export async function fetchMeetings(token?: string): Promise<MeetingsApiResponse
       const text = await res.text();
       return safeParse(text, []);
     } finally {
-      activeMeetingsPromise = null;
+      if (activeMeetingsReqId === reqId) {
+        activeMeetingsPromise = null;
+        activeMeetingsToken = undefined;
+        activeMeetingsReqId = null;
+      }
     }
   })();
 
-  return activeMeetingsPromise;
+  activeMeetingsPromise = p;
+  return p;
 }
 
 export async function fetchMeeting(id: string, token?: string) {

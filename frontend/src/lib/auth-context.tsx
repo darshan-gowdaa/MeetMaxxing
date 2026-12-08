@@ -44,6 +44,11 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
         setLoading(false);
 
         if (event === "SIGNED_OUT") {
+          try {
+            Object.keys(localStorage)
+              .filter((k) => k.startsWith("meetmaxxing_cached_meetings"))
+              .forEach((k) => localStorage.removeItem(k));
+          } catch {}
           const publicRoutes = ["/login", "/signup", "/about", "/terms", "/privacy", "/extension-auth", "/reset-password"];
           if (typeof window !== "undefined" && !publicRoutes.some(p => window.location.pathname.startsWith(p))) {
             router.push("/login");
@@ -76,6 +81,11 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
   }, [router]);
 
  const signOut = async () => {
+ try {
+ Object.keys(localStorage)
+ .filter((k) => k.startsWith("meetmaxxing_cached_meetings"))
+ .forEach((k) => localStorage.removeItem(k));
+ } catch {}
  try {
  await supabase.auth.signOut();
  } catch (e) {

@@ -34,7 +34,9 @@ def get_supabase_admin() -> Client:
     return _admin_client
 
 
-def get_meeting_record(supabase, meeting_id: str, org_id: str = None) -> dict | None:
+def get_meeting_record(
+    supabase, meeting_id: str, org_id: str = None, active_only: bool = False
+) -> dict | None:
     """Fetch a meeting by UUID or google_meet_link code."""
     if not meeting_id:
         return None
@@ -47,8 +49,10 @@ def get_meeting_record(supabase, meeting_id: str, org_id: str = None) -> dict | 
         if is_uuid:
             query = query.eq("id", meeting_id)
         else:
-            # Search by exact meet code first, then by title fallback
+            # Search by exact meet code first; optionally restrict to active rows on rejoin
             query = query.eq("google_meet_link", clean_id)
+            if active_only:
+                query = query.eq("status", "active")
 
         if org_id:
             query = query.eq("org_id", org_id)
@@ -74,11 +78,11 @@ def ensure_meeting_record(
     """Ensure a meeting record exists in Supabase, auto-creating if missing."""
     from loguru import logger
 
-    record = get_meeting_record(supabase, meeting_id, org_id)
+    is_uuid = is_valid_uuid(meeting_id)
+    # Non-UUID lookups must only reuse currently active sessions so rejoining a room creates a new row.
+    record = get_meeting_record(supabase, meeting_id, org_id, active_only=not is_uuid)
     if record:
         return record
-
-    is_uuid = is_valid_uuid(meeting_id)
     m_id = meeting_id if is_uuid else str(uuid.uuid4())
     clean_code = (
         meeting_id.replace("https://meet.google.com/", "").strip("/")
@@ -122,33 +126,29 @@ def ensure_meeting_record(
         logger.warning(
             "[DB] Insert meeting failed: {}, checking ownership / retrying", e
         )
-        # If collision happened because another org already owns this ID, fail closed
-        existing = get_meeting_record(supabase, meeting_id)
-        if (
-            existing
-            and existing.get("org_id") != org_id
-            and existing.get("user_id") != user_id
-        ):
-            from fastapi import HTTPException
+        # If collision happened because another org already owns this UUID, fail closed
+        if is_uuid:
+            existing = get_meeting_record(supabase, meeting_id)
+            if (
+                existing
+                and existing.get("org_id") != org_id
+                and existing.get("user_id") != user_id
+            ):
+                from fastapi import HTTPException
 
-            raise HTTPException(status_code=403, detail="Access denied to meeting")
-        insert_data.pop("google_meet_link", None)
-        try:
-            res = supabase.table("meetings").insert(insert_data).execute()
-            if res.data:
-                return res.data[0]
-        except Exception as retry_e:
-            logger.error(
-                "[DB] Failed to insert meeting in ensure_meeting_record: {}", retry_e
-            )
-
-    return {
-        "id": m_id,
-        "title": final_title,
-        "status": "active",
-        "attendees": [],
-        "org_id": org_id,
-    }
+                raise HTTPException(status_code=403, detail="Access denied to meeting")
+        if "google_meet_link" in str(e):
+            insert_data.pop("google_meet_link", None)
+            try:
+                res = supabase.table("meetings").insert(insert_data).execute()
+                if res.data:
+                    return res.data[0]
+            except Exception as retry_e:
+                logger.error(
+                    "[DB] Failed to insert meeting in ensure_meeting_record: {}",
+                    retry_e,
+                )
+        raise RuntimeError(f"Failed to persist meeting record for {meeting_id}") from e
 
 
 def require_scoped_meeting(
@@ -162,9 +162,23 @@ def require_scoped_meeting(
     from fastapi import HTTPException
 
     supabase = get_supabase_admin()
-    meeting = get_meeting_record(supabase, meeting_id, org_id) if org_id else None
+    is_uuid = is_valid_uuid(meeting_id)
+    meeting = (
+        get_meeting_record(
+            supabase,
+            meeting_id,
+            org_id,
+            active_only=bool(create_if_missing and not is_uuid),
+        )
+        if org_id
+        else None
+    )
     if not meeting:
-        unscoped = get_meeting_record(supabase, meeting_id)
+        # For auto-created meet_code sessions, only treat another org's *active* session as a conflict;
+        # completed rows from another org sharing the same room code must not block new sessions.
+        unscoped = get_meeting_record(
+            supabase, meeting_id, active_only=bool(create_if_missing and not is_uuid)
+        )
         if unscoped:
             m_org = unscoped.get("org_id")
             m_user = unscoped.get("user_id")

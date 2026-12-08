@@ -489,3 +489,113 @@ async def test_memory_redis_checkpoints_active_transcript_to_db(monkeypatch):
     )
     await transcript.checkpoint_transcript_to_db(m_uuid, org_id="org-cp", force=True)
     assert len(store["meetings"][0]["transcript_data"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_rejoin_ended_meet_code_creates_new_row_and_allows_second_account(
+    monkeypatch,
+):
+    from backend.core import database, redis_client
+    from backend.services import transcript
+
+    store = {
+        "meetings": [
+            {
+                "id": "11111111-1111-2222-3333-444444444444",
+                "org_id": "org-a",
+                "user_id": "user-a",
+                "title": "Meet - shared-room-xyz",
+                "google_meet_link": "shared-room-xyz",
+                "status": "completed",
+                "start_at": (datetime.now(UTC) - timedelta(hours=1)).isoformat(),
+                "end_at": (datetime.now(UTC) - timedelta(minutes=10)).isoformat(),
+            }
+        ]
+    }
+    db = LifecycleMockSupabase(store)
+    monkeypatch.setattr(database, "get_supabase_admin", lambda: db)
+    monkeypatch.setattr(transcript, "get_supabase_admin", lambda: db)
+    redis_client._memory_store.clear()
+
+    # Seed leftover Call 1 chunk on bare meet code alias
+    await redis_client.append_transcript_chunk(
+        "shared-room-xyz",
+        {"speaker": "Alice", "text": "Old call line"},
+        org_id="org-a",
+    )
+
+    # Same user rejoins ended Meet code -> creates NEW row and clears stale alias/chunks
+    new_row = await transcript.create_meeting_record(
+        org_id="org-a",
+        user_id="user-a",
+        title="Meet - shared-room-xyz",
+        attendees=[],
+        google_meet_link="shared-room-xyz",
+    )
+    assert new_row["id"] != "11111111-1111-2222-3333-444444444444"
+    assert len(store["meetings"]) == 2
+    assert (
+        await redis_client.get_full_transcript("shared-room-xyz", org_id="org-a") == []
+    )
+
+    # Concurrent second account calling /ingest/start on active shared room gets its own UUID
+    acct_b_live = await transcript.create_meeting_record(
+        org_id="org-b",
+        user_id="user-b",
+        title="Meet - shared-room-xyz",
+        attendees=[],
+        google_meet_link="shared-room-xyz",
+    )
+    assert acct_b_live["id"] != new_row["id"]
+    assert acct_b_live["org_id"] == "org-b"
+
+    # Once org-a's meeting ends, require_scoped_meeting on the room code also creates a fresh org-c row without 403
+    for m in store["meetings"]:
+        if m["org_id"] in {"org-a", "org-b"}:
+            m["status"] = "completed"
+    acct_c_row = database.require_scoped_meeting(
+        "shared-room-xyz",
+        org_id="org-c",
+        user_id="user-c",
+        create_if_missing=True,
+    )
+    assert acct_c_row["org_id"] == "org-c"
+    assert acct_c_row["user_id"] == "user-c"
+    assert len(store["meetings"]) == 4
+
+
+@pytest.mark.asyncio
+async def test_get_active_meeting_beyond_20_org_rows(monkeypatch):
+    from backend.services import transcript
+
+    now = datetime.now(UTC)
+    store = {
+        "meetings": [
+            {
+                "id": f"00000000-0000-0000-0000-{i:012d}",
+                "org_id": "org-big",
+                "user_id": "other-user",
+                "google_meet_link": f"other-{i}",
+                "status": "active",
+                "start_at": (now - timedelta(minutes=i)).isoformat(),
+            }
+            for i in range(25)
+        ]
+    }
+    target_row = {
+        "id": "99999999-9999-9999-9999-999999999999",
+        "org_id": "org-big",
+        "user_id": "target-user",
+        "google_meet_link": "target-meet-abc",
+        "status": "active",
+        "start_at": (now - timedelta(hours=1)).isoformat(),
+    }
+    store["meetings"].append(target_row)
+    db = LifecycleMockSupabase(store)
+    monkeypatch.setattr(transcript, "get_supabase_admin", lambda: db)
+
+    found = await transcript.get_active_meeting(
+        org_id="org-big", user_id="target-user", meet_code="target-meet-abc"
+    )
+    assert found is not None
+    assert found["id"] == target_row["id"]
