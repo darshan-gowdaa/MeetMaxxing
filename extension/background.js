@@ -708,8 +708,6 @@ function pickReleaseAssetUrl(releaseData) {
   const preferredRe = ext.isFx ? /firefox.*\.zip$/i : /chrome.*\.zip$/i;
   const preferred = assets.find((a) => preferredRe.test(a?.name || "") && a?.browser_download_url);
   if (preferred) return preferred.browser_download_url;
-  const anyZip = assets.find((a) => /\.zip$/i.test(a?.name || "") && a?.browser_download_url);
-  if (anyZip) return anyZip.browser_download_url;
   return releaseData?.html_url || GITHUB_RELEASES_WEB;
 }
 
@@ -1401,20 +1399,9 @@ ext.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
   if (msg.type === "GRANT_CONSENT") {
     ext.storage.set({ mm_consent_granted: true });
-    ext.broadcast({ type: "CONSENT_GRANTED" });
     ensureRehydrated().then(async () => {
-      const sentIds = new Set();
-      if (activeMeetTabId) {
-        sentIds.add(activeMeetTabId);
-        ext.sendTabMessage(activeMeetTabId, { type: "GRANT_CONSENT" });
-      }
-      const meetTabs = await ext.tabs.query({ url: "https://meet.google.com/*" });
-      for (const t of meetTabs || []) {
-        if (t.id && !sentIds.has(t.id)) {
-          sentIds.add(t.id);
-          ext.sendTabMessage(t.id, { type: "GRANT_CONSENT" });
-        }
-      }
+      const tabId = sender?.tab?.id || activeMeetTabId;
+      if (tabId) ext.sendTabMessage(tabId, { type: "GRANT_CONSENT" });
     });
     sendResponse({ ok: true });
     return false;
@@ -1606,6 +1593,13 @@ ext.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     const tabId = sender?.tab?.id || activeMeetTabId;
     if (tabId) ext.sendTabMessage(tabId, { type: "ENSURE_PANEL_VISIBLE" });
     return false;
+  }
+
+  if (msg.type === "ENABLE_CAPTIONS") {
+    const tabId = sender?.tab?.id || activeMeetTabId;
+    if (tabId) ext.sendTabMessage(tabId, { type: "ENABLE_CAPTIONS" }).then((result) => sendResponse(result || { ok: false }));
+    else sendResponse({ ok: false });
+    return Boolean(tabId);
   }
 
   if (msg.type === "OPEN_TAB" && typeof msg.url === "string") {

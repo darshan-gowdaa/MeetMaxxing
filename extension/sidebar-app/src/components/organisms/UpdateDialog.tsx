@@ -78,7 +78,15 @@ export function UpdatePrompt({
   const handleDownload = () => {
     if (!activeRelease) return;
     setDownloadStarted(true);
-    onDownload(activeRelease.downloadUrl || activeRelease.releaseUrl);
+    let url = activeRelease.downloadUrl || activeRelease.releaseUrl;
+    const filename = url.split('/').pop() || '';
+    const wrongBrowser = isFxBrowser ? /chrome|chromium/i.test(filename) : /firefox/i.test(filename);
+    if (wrongBrowser) {
+      url = /meetmaxxing-(firefox|chrome)\.zip$/i.test(url)
+        ? url.replace(/meetmaxxing-(firefox|chrome)\.zip$/i, `meetmaxxing-${isFxBrowser ? 'firefox' : 'chrome'}.zip`)
+        : activeRelease.releaseUrl;
+    }
+    onDownload(url);
   };
 
   const handleDismissAfterClose = (mode: "snooze" | "ignore") => {
@@ -243,7 +251,7 @@ export function UpdatePrompt({
                 onClick={() => onDownload(activeRelease.releaseUrl)}
                 className="text-primary hover:underline inline-flex items-center gap-1 font-medium bg-transparent border-0 p-0 cursor-pointer"
               >
-                View full GitHub release <i className="ri-external-link-line text-[11px]" />
+                Open releases page <i className="ri-external-link-line text-[11px]" />
               </button>
             </div>
           )}
@@ -271,9 +279,12 @@ export function UpdatePrompt({
               </M3eButton>
             </>
           ) : (
-            <M3eButton variant="filled" size="small" onClick={() => setDialogOpen(false)}>
-              Close
-            </M3eButton>
+            <>
+              <M3eButton variant="text" size="small" onClick={() => setDialogOpen(false)}>Close</M3eButton>
+              {activeRelease && <M3eButton variant="filled" size="small" onClick={handleDownload}>
+                Download {isFxBrowser ? "Firefox" : "Chromium"} .zip
+              </M3eButton>}
+            </>
           )}
         </div>
       </M3eDialog>

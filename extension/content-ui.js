@@ -11,15 +11,20 @@ window.__mm_ui_loaded = true;
 
 const runtimeUI = typeof chrome !== "undefined" && chrome.runtime?.id ? chrome : (typeof browser !== "undefined" && browser.runtime?.id ? browser : null);
 
-var consentGiven = (typeof localStorage !== "undefined" && localStorage.getItem("mm_consent_granted") === "true");
+var consentGiven = false;
+var consentPath = "";
+var consentDeclined = false;
+try { consentPath = sessionStorage.getItem("mm_consent_call") || ""; consentGiven = consentPath === location.pathname; } catch (e) {}
 var hideCaptionsStyle = null;
 var visibilityAttachInterval = null;
 var autoCcInterval = null;
 
 function applyConsentGranted() {
   consentGiven = true;
+  consentPath = location.pathname;
+  consentDeclined = false;
   window.consentGiven = true;
-  try { localStorage.setItem("mm_consent_granted", "true"); } catch (e) {}
+  try { sessionStorage.setItem("mm_consent_call", location.pathname); } catch (e) {}
   const overlay = document.getElementById("meetmaxxing-consent-overlay");
   if (overlay) overlay.remove();
   if (typeof window.__mm_onConsentRehydrated === "function") {
@@ -27,38 +32,21 @@ function applyConsentGranted() {
   }
 }
 
-// Rehydrate consent from extension storage.local (shared across Meet & sidebar iframe)
-if (runtimeUI?.storage?.local) {
-  try {
-    const maybePromise = runtimeUI.storage.local.get(["mm_consent_granted"], (res) => {
-      void runtimeUI.runtime?.lastError;
-      if (res?.mm_consent_granted) applyConsentGranted();
-    });
-    if (maybePromise && typeof maybePromise.then === "function") {
-      maybePromise.then((res) => { if (res?.mm_consent_granted) applyConsentGranted(); }).catch(() => {});
-    }
-  } catch (e) {}
-}
-
-if (runtimeUI?.storage?.onChanged) {
-  try {
-    runtimeUI.storage.onChanged.addListener((changes, area) => {
-      if (area === "local" && changes.mm_consent_granted?.newValue) {
-        applyConsentGranted();
-      }
-    });
-  } catch (e) {}
-}
-
 function isConsentGiven() {
-  if (!consentGiven && typeof localStorage !== "undefined") {
-    consentGiven = localStorage.getItem("mm_consent_granted") === "true";
-  }
-  return Boolean(consentGiven);
+  return consentGiven && consentPath === location.pathname;
+}
+
+function resetConsent() {
+  consentGiven = false;
+  consentPath = "";
+  consentDeclined = false;
+  window.consentGiven = false;
+  document.getElementById("meetmaxxing-consent-overlay")?.remove();
+  try { sessionStorage.removeItem("mm_consent_call"); } catch (e) {}
 }
 
 function showConsentUI(onAccept) {
-  if (isConsentGiven() || document.getElementById("meetmaxxing-consent-overlay")) return;
+  if (isConsentGiven() || consentDeclined || document.getElementById("meetmaxxing-consent-overlay")) return;
 
   const overlay = document.createElement("div");
   overlay.id = "meetmaxxing-consent-overlay";
@@ -110,9 +98,7 @@ function showConsentUI(onAccept) {
 
   document.getElementById("mm-accept-btn")?.addEventListener("click", () => {
     overlay.remove();
-    consentGiven = true;
-    window.consentGiven = true;
-    try { localStorage.setItem("mm_consent_granted", "true"); } catch (e) {}
+    applyConsentGranted();
     if (runtimeUI?.storage?.local) {
       try {
         runtimeUI.storage.local.set({ mm_consent_granted: true }, () => {
@@ -128,6 +114,7 @@ function showConsentUI(onAccept) {
   });
 
   document.getElementById("mm-decline-btn")?.addEventListener("click", () => {
+    consentDeclined = true;
     overlay.remove();
     console.log("[MeetMaxxing] Consent declined. Extension inactive.");
   });
@@ -138,9 +125,9 @@ function toggleHideCaptions() {
     hideCaptionsStyle = document.createElement("style");
     hideCaptionsStyle.id = "mm-hide-captions-style";
     hideCaptionsStyle.textContent = `
-      div[class*="a4cQT"], div[class*="iTtpOb"], div[jsname="dsSS6e"], div[class*="bhZ0Nb"],
+      :is(div[class*="a4cQT"], div[class*="iTtpOb"], div[jsname="dsSS6e"], div[class*="bhZ0Nb"],
       .iOzk7, [jscontroller="KPn5nb"], [jsname="dsyhDe"],
-      [role="region"][aria-label*="caption" i], [role="region"][aria-label*="subtitle" i] {
+      [role="region"][aria-label*="caption" i], [role="region"][aria-label*="subtitle" i]):not(:has(button, [role="button"], [role="menuitem"])) {
         opacity: 0 !important;
         pointer-events: none !important;
         height: 0 !important;
@@ -154,7 +141,7 @@ function toggleHideCaptions() {
   }
 }
 
-function findCaptionToggleButtons() {
+function findCaptionToggleButtons(includeHidden = false) {
   const matches = new Set(
     document.querySelectorAll(
       'button[aria-label*="caption" i], button[aria-label*="subtitle" i], ' +
@@ -164,10 +151,10 @@ function findCaptionToggleButtons() {
       '[role="switch"][aria-label*="caption" i]'
     )
   );
-  for (const btn of document.querySelectorAll('button, [role="menuitem"], [role="menuitemcheckbox"], [role="switch"]')) {
+  for (const btn of document.querySelectorAll('button, [role="button"], [role="menuitem"], [role="menuitemcheckbox"], [role="switch"]')) {
     const icon = btn.querySelector('i, span.google-material-icons, span.material-symbols-outlined');
     const iconTxt = (icon?.textContent || "").trim().toLowerCase();
-    const labelTxt = (btn.textContent || "").trim().toLowerCase();
+    const labelTxt = (btn.getAttribute("aria-label") || btn.getAttribute("data-tooltip") || btn.textContent || "").trim().toLowerCase();
     if (
       iconTxt === "closed_caption" ||
       iconTxt === "closed_caption_off" ||
@@ -180,7 +167,10 @@ function findCaptionToggleButtons() {
   }
   return [...matches].filter(btn => {
     try {
-      return btn.getClientRects().length > 0 && getComputedStyle(btn).display !== "none" && !btn.closest('[aria-hidden="true"]');
+      if (btn.closest('[aria-hidden="true"], #mm-panel-root, #meetmaxxing-consent-overlay') || btn.disabled) return false;
+      const visible = btn.getClientRects().length > 0 && getComputedStyle(btn).display !== "none";
+      const label = (btn.getAttribute("aria-label") || btn.getAttribute("data-tooltip") || btn.textContent || "").trim();
+      return visible || (includeHidden && /^turn on captions(?:\s*\(.*\))?$/i.test(label));
     } catch (e) {
       return true;
     }
@@ -196,7 +186,7 @@ function injectVisibilityButton() {
   const getRightOffset = () => {
     const panel = document.getElementById("mm-panel-root");
     const panelOpen = panel && panel.style.display !== "none" && !panel.classList.contains("mm-collapsed");
-    return panelOpen ? "396px" : "18px";
+    return panelOpen ? `${Math.min((panel.getBoundingClientRect().width || 380) + 16, window.innerWidth - 48)}px` : "18px";
   };
 
   btn.style.cssText = `
@@ -212,7 +202,7 @@ function injectVisibilityButton() {
   window.__mm_syncVisibilityBtnPos = (collapsed) => {
     const el = document.getElementById("mm-caption-visibility-btn");
     if (!el) return;
-    el.style.right = collapsed ? "18px" : "396px";
+    el.style.setProperty("right", collapsed ? "18px" : getRightOffset(), "important");
   };
 
   const eyeOpenSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><path d="M12 3c5.392 0 9.878 3.88 10.819 9-.94 5.12-5.427 9-10.819 9-5.392 0-9.878-3.88-10.819-9C2.121 6.88 6.608 3 12 3zm0 16a9.005 9.005 0 0 0 8.777-7A9.005 9.005 0 0 0 12 5a9.005 9.005 0 0 0-8.777 7A9.005 9.005 0 0 0 12 19zm0-2a5 5 0 1 1 0-10 5 5 0 0 1 0 10zm0-2a3 3 0 1 0 0-6 3 3 0 0 0 0 6z"></path></svg>`;
@@ -255,18 +245,12 @@ function setCcUnavailableFlag(unavailable) {
 function autoEnableCC() {
   if (autoCcInterval) { clearInterval(autoCcInterval); autoCcInterval = null; }
   let attempts = 0;
+  let clickedAt = 0;
+  let openedMenu = null;
   autoCcInterval = setInterval(() => {
     attempts++;
-    const activeRegion = document.querySelector('[role="region"][aria-label*="caption" i], [role="region"][aria-label*="subtitle" i], div[class*="a4cQT"]');
-    if (activeRegion && activeRegion.textContent?.trim()) {
-      console.log("[MeetMaxxing] CC already active in DOM.");
-      setCcUnavailableFlag(false);
-      clearInterval(autoCcInterval);
-      autoCcInterval = null;
-      return;
-    }
-
-    const ccBtns = findCaptionToggleButtons();
+    let ccBtns = findCaptionToggleButtons();
+    if (!ccBtns.length && attempts >= 3) ccBtns = findCaptionToggleButtons(true);
     for (const btn of ccBtns) {
       const ariaPressed = btn.getAttribute("aria-pressed");
       const isPressed = ariaPressed === "true" || btn.classList.contains("VfPpkd-Bz112c-LgbsSe-OWXEXe-INsBxf");
@@ -274,28 +258,49 @@ function autoEnableCC() {
       const icon = btn.querySelector('i, span.google-material-icons, span.material-symbols-outlined');
       const iconText = (icon?.textContent || "").trim().toLowerCase();
 
-      const alreadyOn = isPressed || /turn off|disable|hide captions/i.test(label) || (iconText === "closed_caption" && !/turn on|enable|show/i.test(label) && ariaPressed !== "false");
+      const alreadyOn = isPressed || /turn off|disable|hide captions/i.test(label);
       if (alreadyOn) {
         console.log("[MeetMaxxing] CC already enabled.");
         setCcUnavailableFlag(false);
+        if (openedMenu && openedMenu.getAttribute("aria-expanded") === "true") openedMenu.click();
         clearInterval(autoCcInterval);
         autoCcInterval = null;
         return;
       }
 
-      if (ariaPressed === "false" || iconText === "closed_caption_off" || iconText === "subtitles_off" || /turn on|show captions|enable|caption|subtitle/i.test(label)) {
+      if (!clickedAt && (ariaPressed === "false" || iconText === "closed_caption_off" || iconText === "subtitles_off" || /turn on|show captions|enable captions/i.test(label))) {
         btn.click();
-        console.log("[MeetMaxxing] Auto-enabled CC.");
-        setCcUnavailableFlag(false);
-        clearInterval(autoCcInterval);
-        autoCcInterval = null;
-        return;
+        clickedAt = attempts;
+        break;
       }
+    }
+    const activeRegion = document.querySelector('[role="region"][aria-label*="caption" i], [role="region"][aria-label*="subtitle" i], div[class*="a4cQT"]');
+    if (!ccBtns.length && activeRegion && activeRegion.textContent?.trim()) {
+      setCcUnavailableFlag(false);
+      if (openedMenu && openedMenu.getAttribute("aria-expanded") === "true") openedMenu.click();
+      clearInterval(autoCcInterval);
+      autoCcInterval = null;
+      return;
+    }
+    if (!ccBtns.length && !openedMenu && attempts >= 2) {
+      const menu = document.querySelector('button[aria-label*="more options" i], [role="button"][aria-label*="more options" i], button[aria-label*="more controls" i]');
+      if (menu && menu.getClientRects().length && menu.getAttribute("aria-expanded") !== "true") {
+        openedMenu = menu;
+        menu.click();
+      }
+    }
+    if (clickedAt && attempts - clickedAt >= 3) {
+      setCcUnavailableFlag(true);
+      if (openedMenu && openedMenu.getAttribute("aria-expanded") === "true") openedMenu.click();
+      clearInterval(autoCcInterval);
+      autoCcInterval = null;
+      return;
     }
     if (attempts === 8) {
       setCcUnavailableFlag(true);
     }
     if (attempts >= 20) {
+      if (openedMenu && openedMenu.getAttribute("aria-expanded") === "true") openedMenu.click();
       clearInterval(autoCcInterval);
       autoCcInterval = null;
       console.log("[MeetMaxxing] Gave up trying to auto-enable CC after 20 seconds.");
@@ -316,7 +321,7 @@ function cleanupUI() {
 }
 
 Object.assign(window, {
-  isConsentGiven, applyConsentGranted, showConsentUI, toggleHideCaptions,
+  isConsentGiven, applyConsentGranted, resetConsent, showConsentUI, toggleHideCaptions,
   injectVisibilityButton, autoEnableCC, cleanupUI, findCaptionToggleButtons
 });
 })();

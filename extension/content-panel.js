@@ -16,14 +16,16 @@ window.__mm_panel_loaded = true;
 const runtimeAPI = typeof browser !== 'undefined' ? browser : chrome;
 
 const MM_PANEL_WIDTH = 380; // px — keep in sync with CSS
+let shiftedRoot = null;
+let originalStyles = null;
 
 // Detect and return Google Meet's root app element to shift
 function getMeetRoot() {
   const candidates = [
-    document.querySelector('div[jscontroller][id="app"]'),
-    document.querySelector('div[data-call-ended]'),
-    document.querySelector('c-wiz[data-view-id]'),
     document.querySelector('body > div#yDmH0d'),
+    document.querySelector('div[jscontroller][id="app"]'),
+    document.querySelector('c-wiz[data-view-id]'),
+    document.querySelector('div[data-call-ended]'),
     document.querySelector('body > div:first-child'),
   ];
   for (const el of candidates) {
@@ -38,15 +40,27 @@ function applyMeetShift(collapsed) {
   if (!window.location.hostname.includes("meet.google.com")) return;
   const root = getMeetRoot();
   if (!root || root === document.body) return;
+  if (shiftedRoot && shiftedRoot !== root && originalStyles) {
+    Object.assign(shiftedRoot.style, originalStyles);
+    shiftedRoot = null;
+    originalStyles = null;
+  }
   const wideEnough = typeof window.innerWidth !== "number" || window.innerWidth === 0 || window.innerWidth >= 680;
   if (collapsed || !wideEnough) {
-    root.style.transition = 'width 0.4s cubic-bezier(0.2,0,0,1), margin-right 0.4s cubic-bezier(0.2,0,0,1)';
-    root.style.width = '';
-    root.style.marginRight = '';
+    if (shiftedRoot === root && originalStyles) Object.assign(root.style, originalStyles);
+    shiftedRoot = null;
+    originalStyles = null;
   } else {
+    if (shiftedRoot !== root) {
+      shiftedRoot = root;
+      originalStyles = { transition: root.style.transition, width: root.style.width, marginRight: root.style.marginRight, transform: root.style.transform };
+    }
+    const panel = document.getElementById('mm-panel-root');
+    const width = panel?.getBoundingClientRect().width || MM_PANEL_WIDTH;
     root.style.transition = 'width 0.4s cubic-bezier(0.2,0,0,1), margin-right 0.4s cubic-bezier(0.2,0,0,1)';
-    root.style.width = `calc(100vw - ${MM_PANEL_WIDTH}px)`;
-    root.style.marginRight = `${MM_PANEL_WIDTH}px`;
+    root.style.width = `calc(100vw - ${width}px)`;
+    root.style.marginRight = `${width}px`;
+    if (!originalStyles.transform || originalStyles.transform === 'none') root.style.transform = 'translateZ(0)';
   }
 }
 
@@ -132,6 +146,13 @@ function injectMeetMaxxingPanel() {
 
   window.__mm_isCollapsed = () => isCollapsed;
 
+  window.addEventListener('resize', () => {
+    if (panel.isConnected && panel.style.display !== 'none') {
+      applyMeetShift(isCollapsed);
+      window.__mm_syncVisibilityBtnPos?.(isCollapsed);
+    }
+  });
+
   applyState();
 }
 
@@ -182,7 +203,7 @@ function tryInjectPanel() {
     }
   } else if (panel && panel.dataset.userOpened !== 'true') {
     // Not in a call room or on a login/landing page — hide panel & restore full width
-    panel.style.display = 'none';
+    panel.style.setProperty('display', 'none', 'important');
     applyMeetShift(true);
     if (typeof window.__mm_syncVisibilityBtnPos === 'function') {
       try { window.__mm_syncVisibilityBtnPos(true); } catch (e) {}

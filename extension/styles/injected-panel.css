@@ -10,7 +10,7 @@
   position: fixed !important;
   right: 0 !important;
   top: 0 !important;
-  width: 380px !important;
+  width: min(380px, calc(100vw - 48px)) !important;
   height: 100vh !important;
   z-index: 2147483646 !important;
   display: flex !important;

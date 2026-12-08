@@ -172,7 +172,7 @@ export function useCopilot() {
       return "";
     }
   });
-  const [isFxBrowser, setIsFxBrowser] = useState<boolean>(() => typeof browser !== "undefined");
+  const [isFxBrowser, setIsFxBrowser] = useState<boolean>(() => Boolean(ext?.runtime?.getManifest?.()?.browser_specific_settings?.gecko));
   const [availableUpdate, setAvailableUpdate] = useState<ReleaseUpdateInfo | null>(null);
   const [latestRelease, setLatestRelease] = useState<ReleaseUpdateInfo | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState<boolean>(false);
@@ -770,6 +770,10 @@ export function useCopilot() {
     storageSet({ transcript: [] });
   };
 
+  const enableCaptions = () => {
+    sendRuntimeMessage({ type: "ENABLE_CAPTIONS" });
+  };
+
   const clearError = () => setErrorMessage("");
 
   const resetMeeting = () => {
@@ -815,7 +819,6 @@ export function useCopilot() {
       const assets = Array.isArray(json?.assets) ? json.assets : [];
       const preferredRe = isFxBrowser ? /firefox.*\.zip$/i : /chrome.*\.zip$/i;
       const preferred = assets.find((a: any) => preferredRe.test(a?.name || "") && a?.browser_download_url);
-      const anyZip = assets.find((a: any) => /\.zip$/i.test(a?.name || "") && a?.browser_download_url);
       const releasePayload: ReleaseUpdateInfo = {
         version,
         tagName: rawTag || `v${version}`,
@@ -823,7 +826,7 @@ export function useCopilot() {
         body: json?.body || "",
         publishedAt: json?.published_at || "",
         releaseUrl: json?.html_url || GITHUB_RELEASES_WEB,
-        downloadUrl: preferred?.browser_download_url || anyZip?.browser_download_url || json?.html_url || GITHUB_RELEASES_WEB,
+        downloadUrl: preferred?.browser_download_url || json?.html_url || GITHUB_RELEASES_WEB,
         currentVersion: currentVer,
       };
       if (version && currentVer && compareSemver(version, currentVer) > 0) {
@@ -995,6 +998,7 @@ export function useCopilot() {
     toggleTabAudio,
     triggerAction,
     clearTranscript,
+    enableCaptions,
     clearError,
     resetMeeting,
     checkForUpdates,

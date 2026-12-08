@@ -6,6 +6,7 @@ import { TranscriptLine } from "../molecules/TranscriptLine";
 export function LiveTranscript({
   transcriptLines,
   onClear,
+  onEnableCaptions,
   meetingTitle,
   ccUnavailable,
   tabAudioActive,
@@ -15,6 +16,7 @@ export function LiveTranscript({
 }: {
   transcriptLines: TranscriptChunk[];
   onClear: () => void;
+  onEnableCaptions: () => void;
   meetingTitle?: string;
   ccUnavailable?: boolean;
   tabAudioActive?: boolean;
@@ -198,6 +200,13 @@ export function LiveTranscript({
                           : "CC button may be hidden in More options (⋮) — press C in Meet, or use Tab Audio"
                         : "Enable Captions (CC or press C in Meet) — live speech will appear here"}
               </p>
+              {ccUnavailable && <button
+                type="button"
+                onClick={onEnableCaptions}
+                className="not-italic px-3 py-1 rounded-full bg-primary text-on-primary text-[11px] font-bold hover:brightness-110 transition-all cursor-pointer"
+              >
+                Turn on captions
+              </button>}
               {!searchQuery && ccUnavailable && !tabAudioActive && showTabAudio && (
                 <button
                   type="button"

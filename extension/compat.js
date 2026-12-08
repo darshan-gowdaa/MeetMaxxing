@@ -6,7 +6,7 @@
 "use strict";
 
 var ext = globalThis.ext || (() => {
-  const isFx = typeof browser !== "undefined";
+  const isFx = typeof browser !== "undefined" && Boolean(browser.runtime?.getManifest?.()?.browser_specific_settings?.gecko);
   const api = isFx ? browser : chrome;
 
   // Wrap chrome's callback-based storage in promises to match Firefox

@@ -87,6 +87,9 @@ jobs:
             node --check "$f"
           done
 
+      - name: Test extension behavior
+        run: node --test extension/tests/*.test.cjs
+
   frontend:
     name: Frontend — Lint & Build
     runs-on: ubuntu-latest

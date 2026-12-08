@@ -48,6 +48,7 @@ export default function App() {
     toggleTabAudio,
     triggerAction,
     clearTranscript,
+    enableCaptions,
     clearError,
     resetMeeting,
     checkForUpdates,
@@ -360,6 +361,7 @@ export default function App() {
               <Suspense fallback={<div className="flex-1 min-h-0" aria-busy="true" />}><LiveTranscript
                 transcriptLines={transcriptLines}
                 onClear={clearTranscript}
+                onEnableCaptions={enableCaptions}
                 meetingTitle={meetingTitle}
                 ccUnavailable={ccUnavailable}
                 tabAudioActive={tabAudioActive}

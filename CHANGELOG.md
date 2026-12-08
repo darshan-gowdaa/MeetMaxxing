@@ -4,6 +4,7 @@
 
 ### Improvements
 
+* **Extension:** Select the correct browser download, ask for consent per call, retry Meet caption controls, and adapt the sidebar to viewport changes.
 * **Performance:** Self-host the frontend font, align compact loading placeholders, reduce repeated grid and transcript work, and load extension features and Markdown on demand.
 * **Providers:** Improve model discovery, Mistral verification and Gemini relay coverage; refine the API keys interface.
 * **Builds:** Correct session effect dependencies and split extension bundles to remove lint and build warnings.

@@ -249,7 +249,7 @@ function startMeeting() {
 
   if (!isConsentGiven()) {
     if (chrome?.runtime?.id) {
-      try { chrome.storage.local.set({ meetingDetected: true, meetCode }); } catch (e) {}
+      try { chrome.storage.local.set({ meetingDetected: true, meetCode, mm_consent_granted: false }); } catch (e) {}
     }
     showConsentUI(() => startMeeting());
     return;
@@ -333,6 +333,7 @@ function endMeeting(notifyBackground = true) {
 
   stopCaptionObserver();
   cleanupUI();
+  resetConsent();
 
   const endingId = meetingId;
   const endingMeetCode = getMeetCodeFromLocation() || lastMeetCode;
@@ -364,6 +365,8 @@ function detectMeetingState() {
     userStoppedSession = false;
     if (isInCallSession || meetingId) {
       endMeeting(true);
+    } else {
+      resetConsent();
     }
     if (typeof tryInjectPanel === "function") tryInjectPanel();
     startStatePolling();
@@ -471,11 +474,14 @@ if (extRuntime?.onMessage) {
     } else if (msg.type === "FLUSH_CAPTIONS") {
       if (typeof flushAllUtterances === "function") flushAllUtterances();
       if (sendResponse) sendResponse({ ok: true });
+    } else if (msg.type === "ENABLE_CAPTIONS") {
+      if (isInCallSession && isConsentGiven()) autoEnableCC();
+      if (sendResponse) sendResponse({ ok: isInCallSession && isConsentGiven() });
     } else if (msg.type === "UPDATE_MEETING_ID" && msg.meetingId) {
       window.meetingId = meetingId = msg.meetingId;
     } else if (msg.type === "GET_MEET_STATE") {
       const inCall = isActuallyInCall();
-      if (inCall && (!isInCallSession || !meetingId) && isConsentGiven() && !userStoppedSession) {
+      if (inCall && (!isInCallSession || !meetingId) && !userStoppedSession) {
         startMeeting();
       } else if (!inCall && (isInCallSession || meetingId) && isPostCallScreen()) {
         endMeeting(true);
