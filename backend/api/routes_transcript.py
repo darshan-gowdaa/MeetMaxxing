@@ -89,13 +89,16 @@ class AudioChunkRequest(BaseModel):
 
 
 class AudioTranscriptionService:
-    """Encapsulates Gemini multimodal + Groq Whisper fallback transcription."""
+    """Encapsulates Gemini multimodal + relay + Groq Whisper fallback transcription."""
 
     @staticmethod
     async def transcribe(audio_bytes: bytes, mime_type: str) -> tuple[str, str]:
+        import base64
         from google import genai
         from google.genai import types as genai_types
+        from ..services.api_keys_adapters import call_gemini_via_relay
 
+        prompt = "Transcribe this meeting audio exactly as spoken. Return only the raw transcript text with speaker labels if distinguishable (format: 'Speaker: text'). No commentary."
         err_msg = ""
         try:
             client = genai.Client(api_key=settings.GEMINI_API_KEY)
@@ -104,7 +107,7 @@ class AudioTranscriptionService:
                 model=settings.GEMINI_FLASH_MODEL,
                 contents=[
                     genai_types.Part.from_bytes(data=audio_bytes, mime_type=mime_type),
-                    "Transcribe this meeting audio exactly as spoken. Return only the raw transcript text with speaker labels if distinguishable (format: 'Speaker: text'). No commentary.",
+                    prompt,
                 ],
             )
             text = response.text.strip() if response.text else ""
@@ -112,6 +115,40 @@ class AudioTranscriptionService:
                 return text, ""
         except Exception as exc:
             err_msg = str(exc)
+            low = err_msg.lower()
+            if "location is not supported" in low or "failed_precondition" in low:
+                model_id = settings.GEMINI_FLASH_MODEL.removeprefix("models/")
+                relay_res = await call_gemini_via_relay(
+                    f"models/{model_id}:generateContent",
+                    settings.GEMINI_API_KEY,
+                    method="POST",
+                    json_body={
+                        "contents": [
+                            {
+                                "role": "user",
+                                "parts": [
+                                    {
+                                        "inlineData": {
+                                            "mimeType": mime_type,
+                                            "data": base64.b64encode(
+                                                audio_bytes
+                                            ).decode(),
+                                        }
+                                    },
+                                    {"text": prompt},
+                                ],
+                            }
+                        ]
+                    },
+                    timeout=15.0,
+                )
+                if relay_res is not None and relay_res.status_code == 200:
+                    cands = relay_res.json().get("candidates", [])
+                    parts = (
+                        cands[0].get("content", {}).get("parts", []) if cands else []
+                    )
+                    if parts and parts[0].get("text"):
+                        return parts[0]["text"].strip(), ""
             logger.warning(
                 "[MeetMaxxing Audio Ingest] [WARN] Gemini audio transcription failed ({}). Checking Groq fallback...",
                 exc,

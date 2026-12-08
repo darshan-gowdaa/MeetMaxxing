@@ -932,3 +932,51 @@ async def test_gemini_location_block_falls_back_via_relay(monkeypatch):
     )
     assert res_aq.status_code == 200
     assert res_aq.json()["valid"] is True
+
+
+@pytest.mark.asyncio
+async def test_embeddings_location_block_falls_back_via_relay(monkeypatch):
+    """Embeddings seamlessly use Vercel US-East relay when Render Singapore hits FAILED_PRECONDITION."""
+    from backend.memory import embeddings
+
+    embeddings._embed_cache.clear()
+    monkeypatch.setenv("GEMINI_RELAY_URL", "https://meetmaxxing.vercel.app/api/gemini")
+    monkeypatch.setattr(
+        "backend.core.config.settings.GEMINI_API_KEY", "AIzaSy-embed-test"
+    )
+
+    class _BlockedAsyncModels:
+        async def embed_content(self, **_kwargs):
+            raise RuntimeError(
+                "400 FAILED_PRECONDITION. {'error': {'code': 400, 'message': 'User location is not supported for the API use.'}}"
+            )
+
+    class _BlockedClient:
+        aio = type("Aio", (), {"models": _BlockedAsyncModels()})()
+
+    monkeypatch.setattr(embeddings, "_get_client", lambda: _BlockedClient())
+
+    async def mock_post(self, url, headers=None, json=None, timeout=None):
+        assert url == "https://meetmaxxing.vercel.app/api/gemini"
+        path = (json or {}).get("path", "")
+        if path.endswith(":embedContent"):
+            return httpx.Response(
+                200,
+                json={"embedding": {"values": [0.1, 0.2, 0.3]}},
+                request=httpx.Request("POST", url),
+            )
+        if path.endswith(":batchEmbedContents"):
+            return httpx.Response(
+                200,
+                json={"embeddings": [{"values": [0.4, 0.5]}, {"values": [0.6, 0.7]}]},
+                request=httpx.Request("POST", url),
+            )
+        return httpx.Response(400, json={}, request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", mock_post)
+
+    vec = await embeddings.embed_query("what was decided in Monday sync?")
+    assert vec == [0.1, 0.2, 0.3]
+
+    batch = await embeddings.embed_batch(["first chunk", "second chunk"])
+    assert batch == [[0.4, 0.5], [0.6, 0.7]]

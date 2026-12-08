@@ -94,11 +94,18 @@ class MemoryAgent(BaseRagAgent):
                 pass
 
         async def _fetch_qdrant() -> list[Any]:
-            q_vec = await embed_query(question)
-            raw_res = await search_memories(
-                query_vector=q_vec, memory_filter=mem_filter, limit=15
-            )
-            return _rerank_results(raw_res)
+            try:
+                q_vec = await embed_query(question)
+                raw_res = await search_memories(
+                    query_vector=q_vec, memory_filter=mem_filter, limit=15
+                )
+                return _rerank_results(raw_res)
+            except Exception as e:
+                logger.warning(
+                    "Vector search unavailable; falling back to database context: %s",
+                    e,
+                )
+                return []
 
         async def _fetch_supabase() -> list[dict[str, Any]]:
             try:

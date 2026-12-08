@@ -4,7 +4,7 @@ export const runtime = "nodejs";
 export const maxDuration = 25;
 
 const ALLOWED_GEMINI_PATH_RE =
-  /^models(?:\/[a-zA-Z0-9._-]+(?::generateContent|:streamGenerateContent)?)?$/;
+  /^models(?:\/[a-zA-Z0-9._-]+(?::generateContent|:streamGenerateContent|:embedContent|:batchEmbedContents)?)?$/;
 
 export async function POST(req: NextRequest) {
   try {

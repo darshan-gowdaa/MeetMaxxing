@@ -424,8 +424,9 @@ class GeminiFallbackProvider(FallbackProvider):
                             rest_body["generationConfig"]["responseMimeType"] = (
                                 "application/json"
                             )
+                        clean_model = g_model.removeprefix("models/")
                         relay_res = await call_gemini_via_relay(
-                            f"models/{g_model}:generateContent",
+                            f"models/{clean_model}:generateContent",
                             key,
                             method="POST",
                             json_body=rest_body,
