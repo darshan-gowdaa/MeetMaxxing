@@ -100,59 +100,92 @@ class AudioTranscriptionService:
 
         prompt = "Transcribe this meeting audio exactly as spoken. Return only the raw transcript text with speaker labels if distinguishable (format: 'Speaker: text'). No commentary."
         err_msg = ""
-        try:
-            client = genai.Client(api_key=settings.GEMINI_API_KEY)
-            response = await asyncio.to_thread(
-                client.models.generate_content,
-                model=settings.GEMINI_FLASH_MODEL,
-                contents=[
-                    genai_types.Part.from_bytes(data=audio_bytes, mime_type=mime_type),
-                    prompt,
-                ],
+        from ..core.byok import resolve_provider_models
+        from ..services.api_keys_adapters import (
+            extract_gemini_text,
+            is_google_direct_blocked,
+            mark_google_direct_blocked,
+        )
+
+        active_model = (
+            (settings.GEMINI_FLASH_MODEL or "").strip().removeprefix("models/")
+        )
+        if not active_model and settings.GEMINI_API_KEY:
+            discovered_gemini = await resolve_provider_models(
+                "google", settings.GEMINI_API_KEY
             )
-            text = response.text.strip() if response.text else ""
-            if text:
-                return text, ""
-        except Exception as exc:
-            err_msg = str(exc)
-            low = err_msg.lower()
-            if "location is not supported" in low or "failed_precondition" in low:
-                model_id = settings.GEMINI_FLASH_MODEL.removeprefix("models/")
+            active_model = next(
+                (m for m in discovered_gemini if "flash" in m.lower()), ""
+            ) or (discovered_gemini[0] if discovered_gemini else "")
+
+        if active_model and settings.GEMINI_API_KEY:
+            relay_payload = {
+                "contents": [
+                    {
+                        "role": "user",
+                        "parts": [
+                            {
+                                "inlineData": {
+                                    "mimeType": mime_type,
+                                    "data": base64.b64encode(audio_bytes).decode(),
+                                }
+                            },
+                            {"text": prompt},
+                        ],
+                    }
+                ]
+            }
+            if is_google_direct_blocked():
                 relay_res = await call_gemini_via_relay(
-                    f"models/{model_id}:generateContent",
+                    f"models/{active_model}:generateContent",
                     settings.GEMINI_API_KEY,
                     method="POST",
-                    json_body={
-                        "contents": [
-                            {
-                                "role": "user",
-                                "parts": [
-                                    {
-                                        "inlineData": {
-                                            "mimeType": mime_type,
-                                            "data": base64.b64encode(
-                                                audio_bytes
-                                            ).decode(),
-                                        }
-                                    },
-                                    {"text": prompt},
-                                ],
-                            }
-                        ]
-                    },
+                    json_body=relay_payload,
                     timeout=15.0,
                 )
                 if relay_res is not None and relay_res.status_code == 200:
-                    cands = relay_res.json().get("candidates", [])
-                    parts = (
-                        cands[0].get("content", {}).get("parts", []) if cands else []
+                    text = extract_gemini_text(relay_res.json())
+                    if text:
+                        return text, ""
+            else:
+                try:
+                    client = genai.Client(api_key=settings.GEMINI_API_KEY)
+                    response = await asyncio.to_thread(
+                        client.models.generate_content,
+                        model=active_model,
+                        contents=[
+                            genai_types.Part.from_bytes(
+                                data=audio_bytes, mime_type=mime_type
+                            ),
+                            prompt,
+                        ],
                     )
-                    if parts and parts[0].get("text"):
-                        return parts[0]["text"].strip(), ""
-            logger.warning(
-                "[MeetMaxxing Audio Ingest] [WARN] Gemini audio transcription failed ({}). Checking Groq fallback...",
-                exc,
-            )
+                    text = response.text.strip() if response.text else ""
+                    if text:
+                        return text, ""
+                except Exception as exc:
+                    err_msg = str(exc)
+                    low = err_msg.lower()
+                    if (
+                        "location is not supported" in low
+                        or "failed_precondition" in low
+                    ):
+                        mark_google_direct_blocked()
+                        relay_res = await call_gemini_via_relay(
+                            f"models/{active_model}:generateContent",
+                            settings.GEMINI_API_KEY,
+                            method="POST",
+                            json_body=relay_payload,
+                            timeout=15.0,
+                        )
+                        if relay_res is not None and relay_res.status_code == 200:
+                            text = extract_gemini_text(relay_res.json())
+                            if text:
+                                return text, ""
+                    logger.warning(
+                        "[MeetMaxxing Audio Ingest] [WARN] Gemini audio transcription failed ({}). Checking Groq fallback...",
+                        exc,
+                    )
 
         groq_key = (getattr(settings, "GROQ_API_KEY", "") or "").strip()
         if groq_key:
@@ -161,26 +194,44 @@ class AudioTranscriptionService:
 
                 ext = "webm" if "webm" in mime_type else "wav"
                 async with httpx.AsyncClient(timeout=15.0) as http_client:
-                    res = await http_client.post(
-                        "https://api.groq.com/openai/v1/audio/transcriptions",
+                    models_res = await http_client.get(
+                        "https://api.groq.com/openai/v1/models",
                         headers={"Authorization": f"Bearer {groq_key}"},
-                        files={"file": (f"chunk.{ext}", audio_bytes, mime_type)},
-                        data={
-                            "model": "whisper-large-v3",
-                            "prompt": "Meeting conversation transcription:",
-                        },
+                        timeout=4.0,
                     )
-                if res.status_code == 200:
-                    text = res.json().get("text", "").strip()
-                    logger.info(
-                        "[MeetMaxxing Audio Ingest] [SUCCESS] Groq Whisper fallback succeeded! Transcribed {} chars.",
-                        len(text),
-                    )
-                    return text, ""
-                logger.error(
-                    "[MeetMaxxing Audio Ingest] [ERROR] Groq Whisper error: {}",
-                    res.status_code,
-                )
+                    whisper_model = ""
+                    if models_res.status_code == 200:
+                        whisper_ids = [
+                            m.get("id", "")
+                            for m in (models_res.json().get("data") or [])
+                            if isinstance(m, dict)
+                            and m.get("active") is not False
+                            and "whisper" in str(m.get("id", "")).lower()
+                        ]
+                        whisper_model = next(
+                            (w for w in whisper_ids if "turbo" in w), ""
+                        ) or (whisper_ids[0] if whisper_ids else "")
+                    if whisper_model:
+                        res = await http_client.post(
+                            "https://api.groq.com/openai/v1/audio/transcriptions",
+                            headers={"Authorization": f"Bearer {groq_key}"},
+                            files={"file": (f"chunk.{ext}", audio_bytes, mime_type)},
+                            data={
+                                "model": whisper_model,
+                                "prompt": "Meeting conversation transcription:",
+                            },
+                        )
+                        if res.status_code == 200:
+                            text = res.json().get("text", "").strip()
+                            logger.info(
+                                "[MeetMaxxing Audio Ingest] [SUCCESS] Groq Whisper fallback succeeded! Transcribed {} chars.",
+                                len(text),
+                            )
+                            return text, ""
+                        logger.error(
+                            "[MeetMaxxing Audio Ingest] [ERROR] Groq Whisper error: {}",
+                            res.status_code,
+                        )
             except Exception as groq_err:
                 logger.error(
                     "[MeetMaxxing Audio Ingest] [ERROR] Groq Whisper exception: {}",

@@ -81,6 +81,12 @@ def test_post_avatar_json_and_multipart(auth_client, monkeypatch):
     res_err = client.post("/api/settings/avatar", json={"avatar_url": ""})
     assert res_err.status_code == 400
 
+    res_bad_mime = client.post(
+        "/api/settings/avatar",
+        files={"file": ("xss.svg", b"<svg onload=alert(1)>", "image/svg+xml")},
+    )
+    assert res_bad_mime.status_code == 415
+
 
 def test_export_user_data(auth_client, monkeypatch):
     client, user = auth_client
@@ -92,6 +98,13 @@ def test_export_user_data(auth_client, monkeypatch):
                 "org_id": user["org_id"],
                 "email": user["email"],
                 "calendar_token": {"access_token": "secret-oauth-token"},
+            }
+        ],
+        "user_api_keys": [
+            {
+                "id": "key-secret-1",
+                "user_id": user["user_id"],
+                "key_ciphertext": "supersecretcipher",
             }
         ],
         "meetings": [
@@ -125,7 +138,9 @@ def test_export_user_data(auth_client, monkeypatch):
     resp = client.post("/api/settings/export")
     assert resp.status_code == 200
     export = resp.json()
-    assert "exported_at" in export
+    assert export["exported_at"]
     assert export["user"]["calendar_token"] == "[CONNECTED]"
+    assert "supersecretcipher" not in str(export)
+    assert "user_api_keys" not in export
     assert len(export["meetings"]) == 1
     assert len(export["action_items"]) == 1

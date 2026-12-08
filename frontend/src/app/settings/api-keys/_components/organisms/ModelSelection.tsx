@@ -10,7 +10,7 @@ import {
   RiRefreshLine,
   RiErrorWarningLine,
 } from "@remixicon/react";
-import { ApiKey, DiscoveredModel } from "../../types";
+import { ApiKey, DiscoveredModel, Provider } from "../../types";
 import { authFetch } from "@/lib/api";
 import { broadcastExtensionKeySync, toUserError } from "@/lib/errors";
 import { useAuth } from "@/lib/auth-context";
@@ -54,14 +54,29 @@ function formatContextWindow(tokens?: number): string | undefined {
 
 export function ModelSelection({
   keys,
+  providers = [],
   onAddKey,
 }: {
   keys: ApiKey[];
+  providers?: Provider[];
   onAddKey?: () => void;
 }) {
   const { session } = useAuth();
   const userId = session?.user?.id || null;
   const { showMessage } = useSnackbar();
+
+  const providerTabs = useMemo(() => {
+    if (providers.length > 0) {
+      return providers.filter((p) => p.id !== "custom").map((p) => p.id);
+    }
+    return Array.from(new Set(keys.map((k) => k.provider_id).filter(Boolean)));
+  }, [providers, keys]);
+
+  const getProviderName = useCallback(
+    (pid: string) =>
+      providers.find((p) => p.id === pid)?.name || PROVIDER_NAMES[pid] || pid,
+    [providers]
+  );
 
   const [mode, setMode] = useState<"manual" | "smart">("manual");
   const [modelId, setModelId] = useState("");
@@ -107,14 +122,14 @@ export function ModelSelection({
         } else if (
           data.resolved_provider &&
           data.resolved_provider !== "default" &&
-          ALL_SUPPORTED_PROVIDERS.includes(data.resolved_provider)
+          (providerTabs.includes(data.resolved_provider) || ALL_SUPPORTED_PROVIDERS.includes(data.resolved_provider))
         ) {
           setSelectedProvider(data.resolved_provider);
         }
       })
       .catch(() => {});
     return () => ctrl.abort();
-  }, [userId]);
+  }, [userId, providerTabs]);
 
   const activeKeyForSelectedProvider = useMemo(
     () =>
@@ -158,7 +173,7 @@ export function ModelSelection({
       const timeoutId = setTimeout(() => {
         timedOut = true;
         ctrl.abort();
-      }, 16000);
+      }, 26000);
 
       setLoadingModels(true);
       setModelFetchError("");
@@ -246,41 +261,70 @@ export function ModelSelection({
   );
 
   // Persist routing preference & notify browser extension instantaneously
-  const updatePrefs = async (updates: {
-    mode?: "manual" | "smart";
-    model_id?: string;
-    provider_credential_id?: string | null;
-  }) => {
-    const prevMode = mode;
-    const prevModelId = modelId;
-    if (updates.mode) setMode(updates.mode);
-    if (updates.model_id !== undefined) setModelId(updates.model_id);
+  const updatePrefs = useCallback(
+    async (
+      updates: {
+        mode?: "manual" | "smart";
+        model_id?: string;
+        provider_credential_id?: string | null;
+      },
+      silent = false
+    ) => {
+      const prevMode = mode;
+      const prevModelId = modelId;
+      if (updates.mode) setMode(updates.mode);
+      if (updates.model_id !== undefined) setModelId(updates.model_id);
 
-    if (!userId) return;
-    try {
-      const res = await authFetch("/api-keys/model-preferences", {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(updates),
-      });
-      if (res.ok) {
-        broadcastExtensionKeySync({ action: "preferences_updated", ...updates });
-        showMessage("Preferences saved", { variant: "success" });
-      } else {
+      if (!userId) return;
+      try {
+        const res = await authFetch("/api-keys/model-preferences", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(updates),
+        });
+        if (res.ok) {
+          broadcastExtensionKeySync({ action: "preferences_updated", ...updates });
+          if (!silent) showMessage("Preferences saved", { variant: "success" });
+        } else {
+          setMode(prevMode);
+          setModelId(prevModelId);
+          if (!silent) {
+            const err = await res.json().catch(() => ({}));
+            showMessage(
+              toUserError({ status: res.status, detail: err.detail }, "Couldn't save your preference."),
+              { variant: "error" }
+            );
+          }
+        }
+      } catch (e) {
         setMode(prevMode);
         setModelId(prevModelId);
-        const err = await res.json().catch(() => ({}));
-        showMessage(
-          toUserError({ status: res.status, detail: err.detail }, "Couldn't save your preference."),
-          { variant: "error" }
-        );
+        if (!silent) {
+          showMessage(toUserError(e, "Couldn't save your preference."), { variant: "error" });
+        }
       }
-    } catch (e) {
-      setMode(prevMode);
-      setModelId(prevModelId);
-      showMessage(toUserError(e, "Couldn't save your preference."), { variant: "error" });
+    },
+    [mode, modelId, userId, showMessage]
+  );
+
+  // Auto-bind top verified chat model when Custom Key mode has an empty/obsolete/mismatched model
+  useEffect(() => {
+    if (mode !== "manual" || !activeKeyForSelectedProvider || loadingModels) return;
+    const models = dynamicModels[selectedProvider];
+    if (!models || models.length === 0) return;
+    const isStillValid = Boolean(modelId && models.some((m) => m.id === modelId));
+    if (!isStillValid) {
+      const topModel = models[0].id;
+      void updatePrefs(
+        {
+          mode: "manual",
+          model_id: topModel,
+          provider_credential_id: activeKeyForSelectedProvider.id,
+        },
+        true
+      );
     }
-  };
+  }, [mode, selectedProvider, activeKeyForSelectedProvider, dynamicModels, loadingModels, modelId, updatePrefs]);
 
   const isSmart = mode === "smart";
   const hasKeyForSelectedProvider = Boolean(activeKeyForSelectedProvider);
@@ -489,7 +533,7 @@ export function ModelSelection({
                 </span>
               </div>
               <div className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-none">
-                {ALL_SUPPORTED_PROVIDERS.map((pId) => {
+                {(providerTabs.length > 0 ? providerTabs : ALL_SUPPORTED_PROVIDERS).map((pId) => {
                   const hasKey = keys.some(
                     (k) => k.provider_id === pId && k.status !== "invalid"
                   );
@@ -508,7 +552,7 @@ export function ModelSelection({
                           : "bg-surface/40 border-border/40 text-text-muted hover:text-text"
                       }`}
                     >
-                      <span>{PROVIDER_NAMES[pId] || pId}</span>
+                      <span>{getProviderName(pId)}</span>
                       {hasKey && (
                         <span
                           className={`w-1.5 h-1.5 rounded-full ${
@@ -528,7 +572,7 @@ export function ModelSelection({
                   <RiInformationLine className="w-4 h-4 text-warning shrink-0" />
                   <span>
                     No working key configured for{" "}
-                    <strong>{PROVIDER_NAMES[selectedProvider] || selectedProvider}</strong>. Add a
+                    <strong>{getProviderName(selectedProvider)}</strong>. Add a
                     key below to test and rank available models.
                   </span>
                 </div>
@@ -548,7 +592,7 @@ export function ModelSelection({
                   <div className="flex items-center gap-2.5 p-3 rounded-2xl bg-surface2/40 border border-border/40 text-xs text-text-muted">
                     <Md3LoadingIndicator size="sm" className="text-primary" />
                     <span>
-                      Pinging live {PROVIDER_NAMES[selectedProvider] || selectedProvider} models and
+                      Pinging live {getProviderName(selectedProvider)} models and
                       sorting by intelligence...
                     </span>
                   </div>

@@ -5,8 +5,13 @@ from google import genai
 from google.genai import types as genai_types
 from loguru import logger
 
+from ..core.byok import resolve_user_google_key
 from ..core.config import settings
-from ..services.api_keys_adapters import call_gemini_via_relay
+from ..services.api_keys_adapters import (
+    call_gemini_via_relay,
+    is_google_direct_blocked,
+    mark_google_direct_blocked,
+)
 
 _client: genai.Client | None = None
 _PLACEHOLDER_KEYS = frozenset({"", "your-gemini-api-key", "mock-key"})
@@ -17,6 +22,24 @@ def _get_client() -> genai.Client:
     if _client is None:
         _client = genai.Client(api_key=settings.GEMINI_API_KEY)
     return _client
+
+
+def _resolve_client(active_key: str) -> genai.Client:
+    if active_key == settings.GEMINI_API_KEY:
+        return _get_client()
+    return genai.Client(api_key=active_key)
+
+
+async def _resolve_embed_key(user_id: str | None) -> str:
+    """Prefer Google BYOK key when user is in Google BYOK mode, else system key."""
+    if user_id:
+        try:
+            byok_key = await resolve_user_google_key(user_id)
+            if byok_key and byok_key not in _PLACEHOLDER_KEYS:
+                return byok_key
+        except Exception as exc:
+            logger.debug("[Embeddings] Failed to resolve BYOK Google key: {}", exc)
+    return settings.GEMINI_API_KEY
 
 
 def _is_location_blocked(exc: Exception) -> bool:
@@ -52,7 +75,9 @@ def _set_in_cache(cache_key: str, vector: list[float]) -> None:
         _embed_cache.popitem(last=False)
 
 
-async def _relay_embed_one(text: str, task_type: str) -> list[float] | None:
+async def _relay_embed_one(
+    text: str, task_type: str, api_key: str
+) -> list[float] | None:
     model_id = settings.GEMINI_EMBEDDING_MODEL.removeprefix("models/")
     body = {
         "model": f"models/{model_id}",
@@ -62,7 +87,7 @@ async def _relay_embed_one(text: str, task_type: str) -> list[float] | None:
     }
     res = await call_gemini_via_relay(
         f"models/{model_id}:embedContent",
-        settings.GEMINI_API_KEY,
+        api_key,
         method="POST",
         json_body=body,
         timeout=12.0,
@@ -75,7 +100,7 @@ async def _relay_embed_one(text: str, task_type: str) -> list[float] | None:
 
 
 async def _relay_embed_batch(
-    texts: list[str], task_type: str
+    texts: list[str], task_type: str, api_key: str
 ) -> list[list[float]] | None:
     model_id = settings.GEMINI_EMBEDDING_MODEL.removeprefix("models/")
     body = {
@@ -91,7 +116,7 @@ async def _relay_embed_batch(
     }
     res = await call_gemini_via_relay(
         f"models/{model_id}:batchEmbedContents",
-        settings.GEMINI_API_KEY,
+        api_key,
         method="POST",
         json_body=body,
         timeout=15.0,
@@ -105,17 +130,26 @@ async def _relay_embed_batch(
     return None
 
 
-async def _embed_single(text: str, *, task_type: str, cache_key: str) -> list[float]:
+async def _embed_single(
+    text: str, *, task_type: str, cache_key: str, user_id: str | None = None
+) -> list[float]:
     cached = _get_from_cache(cache_key)
     if cached:
         return cached
 
-    if not settings.GEMINI_API_KEY or settings.GEMINI_API_KEY in _PLACEHOLDER_KEYS:
+    active_key = await _resolve_embed_key(user_id)
+    if not active_key or active_key in _PLACEHOLDER_KEYS:
         vec = await _fallback_vector(text)
         _set_in_cache(cache_key, vec)
         return vec
 
-    client = _get_client()
+    if is_google_direct_blocked():
+        vec = await _relay_embed_one(text, task_type, active_key)
+        if vec is not None:
+            _set_in_cache(cache_key, vec)
+            return vec
+
+    client = _resolve_client(active_key)
     cfg = genai_types.EmbedContentConfig(
         task_type=task_type,
         output_dimensionality=settings.EMBEDDING_DIM,
@@ -129,7 +163,8 @@ async def _embed_single(text: str, *, task_type: str, cache_key: str) -> list[fl
         vec = result.embeddings[0].values
     except Exception as async_exc:
         if _is_location_blocked(async_exc):
-            vec = await _relay_embed_one(text, task_type)
+            mark_google_direct_blocked()
+            vec = await _relay_embed_one(text, task_type, active_key)
             if vec is None:
                 raise async_exc
         else:
@@ -143,7 +178,8 @@ async def _embed_single(text: str, *, task_type: str, cache_key: str) -> list[fl
                 vec = result.embeddings[0].values
             except Exception as sync_exc:
                 if _is_location_blocked(sync_exc):
-                    vec = await _relay_embed_one(text, task_type)
+                    mark_google_direct_blocked()
+                    vec = await _relay_embed_one(text, task_type, active_key)
                     if vec is None:
                         raise sync_exc
                 else:
@@ -153,19 +189,23 @@ async def _embed_single(text: str, *, task_type: str, cache_key: str) -> list[fl
     return vec
 
 
-async def embed_text(text: str) -> list[float]:
+async def embed_text(text: str, user_id: str | None = None) -> list[float]:
     """Embed a single text string using Gemini gemini-embedding-001."""
-    return await _embed_single(text, task_type="RETRIEVAL_DOCUMENT", cache_key=text)
-
-
-async def embed_query(text: str) -> list[float]:
-    """Embed a query string (different task_type for better retrieval recall)."""
     return await _embed_single(
-        text, task_type="RETRIEVAL_QUERY", cache_key=f"query:{text}"
+        text, task_type="RETRIEVAL_DOCUMENT", cache_key=text, user_id=user_id
     )
 
 
-async def embed_batch(texts: list[str]) -> list[list[float]]:
+async def embed_query(text: str, user_id: str | None = None) -> list[float]:
+    """Embed a query string (different task_type for better retrieval recall)."""
+    return await _embed_single(
+        text, task_type="RETRIEVAL_QUERY", cache_key=f"query:{text}", user_id=user_id
+    )
+
+
+async def embed_batch(
+    texts: list[str], user_id: str | None = None
+) -> list[list[float]]:
     """Batch embed multiple texts in parallel (for post-meeting processing)."""
     if not texts:
         return []
@@ -185,14 +225,15 @@ async def embed_batch(texts: list[str]) -> list[list[float]]:
     if not uncached_texts:
         return [r for r in results if r is not None]
 
-    if not settings.GEMINI_API_KEY or settings.GEMINI_API_KEY in _PLACEHOLDER_KEYS:
+    active_key = await _resolve_embed_key(user_id)
+    if not active_key or active_key in _PLACEHOLDER_KEYS:
         for i, idx in enumerate(uncached_indices):
             vec = await _fallback_vector(uncached_texts[i])
             results[idx] = vec
             _set_in_cache(uncached_texts[i], vec)
         return [r for r in results if r is not None]
 
-    client = _get_client()
+    client = _resolve_client(active_key)
     cfg = genai_types.EmbedContentConfig(
         task_type="RETRIEVAL_DOCUMENT",
         output_dimensionality=settings.EMBEDDING_DIM,
@@ -205,32 +246,43 @@ async def embed_batch(texts: list[str]) -> list[list[float]]:
 
     async def _process_batch(b_texts: list[str], b_indices: list[int]) -> None:
         vectors: list[list[float]] | None = None
-        try:
-            res = await client.aio.models.embed_content(
-                model=settings.GEMINI_EMBEDDING_MODEL,
-                contents=b_texts,
-                config=cfg,
+        if is_google_direct_blocked():
+            vectors = await _relay_embed_batch(
+                b_texts, "RETRIEVAL_DOCUMENT", active_key
             )
-            vectors = [emb.values for emb in res.embeddings]
-        except Exception as async_exc:
-            if _is_location_blocked(async_exc):
-                vectors = await _relay_embed_batch(b_texts, "RETRIEVAL_DOCUMENT")
-            else:
-                try:
-                    res = await asyncio.to_thread(
-                        client.models.embed_content,
-                        model=settings.GEMINI_EMBEDDING_MODEL,
-                        contents=b_texts,
-                        config=cfg,
+        if vectors is None:
+            try:
+                res = await client.aio.models.embed_content(
+                    model=settings.GEMINI_EMBEDDING_MODEL,
+                    contents=b_texts,
+                    config=cfg,
+                )
+                vectors = [emb.values for emb in res.embeddings]
+            except Exception as async_exc:
+                if _is_location_blocked(async_exc):
+                    mark_google_direct_blocked()
+                    vectors = await _relay_embed_batch(
+                        b_texts, "RETRIEVAL_DOCUMENT", active_key
                     )
-                    vectors = [emb.values for emb in res.embeddings]
-                except Exception as sync_exc:
-                    if _is_location_blocked(sync_exc):
-                        vectors = await _relay_embed_batch(
-                            b_texts, "RETRIEVAL_DOCUMENT"
+                else:
+                    try:
+                        res = await asyncio.to_thread(
+                            client.models.embed_content,
+                            model=settings.GEMINI_EMBEDDING_MODEL,
+                            contents=b_texts,
+                            config=cfg,
                         )
-                    else:
-                        logger.warning("[Embeddings] Batch embed failed: {}", sync_exc)
+                        vectors = [emb.values for emb in res.embeddings]
+                    except Exception as sync_exc:
+                        if _is_location_blocked(sync_exc):
+                            mark_google_direct_blocked()
+                            vectors = await _relay_embed_batch(
+                                b_texts, "RETRIEVAL_DOCUMENT", active_key
+                            )
+                        else:
+                            logger.warning(
+                                "[Embeddings] Batch embed failed: {}", sync_exc
+                            )
 
         if vectors and len(vectors) == len(b_indices):
             for j, vec in enumerate(vectors):

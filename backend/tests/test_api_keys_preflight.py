@@ -355,15 +355,17 @@ async def test_get_user_models_saved_key(monkeypatch):
 
     class MockQuery:
         def __init__(self, data):
-            self.data = data
+            self.data = list(data)
 
         def select(self, *a, **kw):
             return self
 
-        def eq(self, *a, **kw):
+        def eq(self, col, val):
+            self.data = [r for r in self.data if str(r.get(col)) == str(val)]
             return self
 
-        def neq(self, *a, **kw):
+        def neq(self, col, val):
+            self.data = [r for r in self.data if str(r.get(col)) != str(val)]
             return self
 
         def execute(self):
@@ -391,10 +393,8 @@ async def test_get_user_models_saved_key(monkeypatch):
     res = client.get("/api-keys/openai/models")
     assert res.status_code == 200
     data = res.json()
-    assert len(data["models"]) >= 1
-    assert data["models"][0]["id"] == "gpt-4o"
-
-    app.dependency_overrides.clear()
+    assert [m["id"] for m in data["models"]] == ["gpt-4o"]
+    assert "intelligence_score" in data["models"][0]
 
 
 # ---------------------------------------------------------------------------
@@ -518,6 +518,7 @@ async def test_resolve_user_byok_respects_is_default(monkeypatch):
     k1.update(
         {
             "id": "key-reg-1",
+            "user_id": TEST_USER["user_id"],
             "provider_id": "openai",
             "is_default_for_provider": False,
             "status": "valid",
@@ -528,6 +529,7 @@ async def test_resolve_user_byok_respects_is_default(monkeypatch):
     k2.update(
         {
             "id": "key-def-2",
+            "user_id": TEST_USER["user_id"],
             "provider_id": "openai",
             "is_default_for_provider": True,
             "status": "valid",
@@ -536,15 +538,17 @@ async def test_resolve_user_byok_respects_is_default(monkeypatch):
 
     class MockQuery:
         def __init__(self, data):
-            self.data = data
+            self.data = list(data)
 
         def select(self, *a, **kw):
             return self
 
-        def eq(self, *a, **kw):
+        def eq(self, col, val):
+            self.data = [r for r in self.data if str(r.get(col)) == str(val)]
             return self
 
-        def neq(self, *a, **kw):
+        def neq(self, col, val):
+            self.data = [r for r in self.data if str(r.get(col)) != str(val)]
             return self
 
         def execute(self):
@@ -553,7 +557,16 @@ async def test_resolve_user_byok_respects_is_default(monkeypatch):
     class MockSupabase:
         def table(self, name: str):
             if name == "user_model_preferences":
-                return MockQuery([{"mode": "manual", "model_id": "gpt-4o"}])
+                return MockQuery(
+                    [
+                        {
+                            "user_id": TEST_USER["user_id"],
+                            "feature_scope": "default_chat",
+                            "mode": "manual",
+                            "model_id": "gpt-4o",
+                        }
+                    ]
+                )
             if name == "user_api_keys":
                 # k1 comes first, but k2 is marked default
                 return MockQuery([k1, k2])
@@ -575,6 +588,7 @@ async def test_resolve_user_byok_respects_provider_credential_id(monkeypatch):
     k1.update(
         {
             "id": "key-reg-1",
+            "user_id": TEST_USER["user_id"],
             "provider_id": "openai",
             "is_default_for_provider": False,
             "status": "valid",
@@ -585,6 +599,7 @@ async def test_resolve_user_byok_respects_provider_credential_id(monkeypatch):
     k2.update(
         {
             "id": "key-def-2",
+            "user_id": TEST_USER["user_id"],
             "provider_id": "openai",
             "is_default_for_provider": True,
             "status": "valid",
@@ -593,15 +608,17 @@ async def test_resolve_user_byok_respects_provider_credential_id(monkeypatch):
 
     class MockQuery:
         def __init__(self, data):
-            self.data = data
+            self.data = list(data)
 
         def select(self, *a, **kw):
             return self
 
-        def eq(self, *a, **kw):
+        def eq(self, col, val):
+            self.data = [r for r in self.data if str(r.get(col)) == str(val)]
             return self
 
-        def neq(self, *a, **kw):
+        def neq(self, col, val):
+            self.data = [r for r in self.data if str(r.get(col)) != str(val)]
             return self
 
         def execute(self):
@@ -614,6 +631,8 @@ async def test_resolve_user_byok_respects_provider_credential_id(monkeypatch):
                 return MockQuery(
                     [
                         {
+                            "user_id": TEST_USER["user_id"],
+                            "feature_scope": "default_chat",
                             "mode": "manual",
                             "model_id": "gpt-4o",
                             "provider_credential_id": "key-reg-1",
@@ -861,10 +880,13 @@ async def test_groq_filters_compound_safeguard_and_uses_max_completion_tokens(
 
 @pytest.mark.asyncio
 async def test_gemini_location_block_falls_back_via_relay(monkeypatch):
-    """When GEMINI_RELAY_URL is configured, location_unsupported transparently succeeds via relay."""
+    """When GEMINI_RELAY_URL is configured, location_unsupported paginates models transparently via relay."""
     monkeypatch.setenv("GEMINI_RELAY_URL", "https://meetmaxxing.vercel.app/api/gemini")
+    direct_hits = 0
 
     async def mock_get(self, url, headers=None):
+        nonlocal direct_hits
+        direct_hits += 1
         return httpx.Response(
             status_code=400,
             json={
@@ -880,7 +902,22 @@ async def test_gemini_location_block_falls_back_via_relay(monkeypatch):
     async def mock_post(self, url, headers=None, json=None, timeout=None):
         assert url == "https://meetmaxxing.vercel.app/api/gemini"
         path = (json or {}).get("path", "")
-        if path == "models":
+        if path.startswith("models?"):
+            if "pageToken=p2" in path:
+                return httpx.Response(
+                    status_code=200,
+                    json={
+                        "models": [
+                            {
+                                "name": "models/gemini-3.8-flash",
+                                "displayName": "Gemini 3.8 Flash",
+                                "supportedGenerationMethods": ["generateContent"],
+                                "inputTokenLimit": 1048576,
+                            }
+                        ]
+                    },
+                    request=httpx.Request("POST", url),
+                )
             return httpx.Response(
                 status_code=200,
                 json={
@@ -891,7 +928,8 @@ async def test_gemini_location_block_falls_back_via_relay(monkeypatch):
                             "supportedGenerationMethods": ["generateContent"],
                             "inputTokenLimit": 1000000,
                         }
-                    ]
+                    ],
+                    "nextPageToken": "p2",
                 },
                 request=httpx.Request("POST", url),
             )
@@ -918,12 +956,17 @@ async def test_gemini_location_block_falls_back_via_relay(monkeypatch):
     assert data["valid"] is True
     assert data["status"] == "valid"
 
+    # Once geo-block is memoized, fetch skips blocked direct calls and collects all pages via relay
     models_res = client.post(
         "/api-keys/models?verify=false",
         json={"provider_id": "google", "api_key": "AIzaSy-relay-test-key"},
     )
     assert models_res.status_code == 200
-    assert [m["id"] for m in models_res.json()["models"]] == ["gemini-2.5-flash"]
+    assert {m["id"] for m in models_res.json()["models"]} == {
+        "gemini-3.8-flash",
+        "gemini-2.5-flash",
+    }
+    assert direct_hits == 2
 
     # Non-AIza Google key (e.g., AQ. vertex/express format or quoted whitespace) passes cleanly
     res_aq = client.post(
@@ -980,3 +1023,279 @@ async def test_embeddings_location_block_falls_back_via_relay(monkeypatch):
 
     batch = await embeddings.embed_batch(["first chunk", "second chunk"])
     assert batch == [[0.4, 0.5], [0.6, 0.7]]
+
+
+@pytest.mark.asyncio
+async def test_google_excludes_transcribe_and_uses_thinking_headroom(monkeypatch):
+    """GoogleAdapter filters transcribe/native-audio models and probes with >=256 maxOutputTokens."""
+    probe_payloads = []
+
+    async def mock_get(self, url, headers=None):
+        return httpx.Response(
+            200,
+            json={
+                "models": [
+                    {
+                        "name": "models/gemini-3.5-transcribe",
+                        "displayName": "Gemini 3.5 Transcribe",
+                        "supportedGenerationMethods": ["generateContent"],
+                        "inputTokenLimit": 98304,
+                    },
+                    {
+                        "name": "models/gemini-2.5-flash-native-audio-preview",
+                        "displayName": "Gemini 2.5 Native Audio",
+                        "supportedGenerationMethods": ["generateContent"],
+                    },
+                    {
+                        "name": "models/gemini-2.5-flash",
+                        "displayName": "Gemini 2.5 Flash",
+                        "supportedGenerationMethods": ["generateContent"],
+                        "inputTokenLimit": 1048576,
+                    },
+                    {
+                        "name": "models/gemini-2.5-pro",
+                        "displayName": "Gemini 2.5 Pro",
+                        "supportedGenerationMethods": ["generateContent"],
+                        "inputTokenLimit": 1048576,
+                    },
+                ]
+            },
+            request=httpx.Request("GET", url),
+        )
+
+    async def mock_post(self, url, headers=None, json=None):
+        probe_payloads.append(json)
+        return httpx.Response(
+            200,
+            json={"candidates": [{"content": {"parts": [{"text": "hi"}]}}]},
+            request=httpx.Request("POST", url),
+        )
+
+    monkeypatch.setattr(httpx.AsyncClient, "get", mock_get)
+    monkeypatch.setattr(httpx.AsyncClient, "post", mock_post)
+
+    res = client.post(
+        "/api-keys/models?verify=true",
+        json={"provider_id": "google", "api_key": "AIzaSy-gemini-models-test"},
+    )
+    assert res.status_code == 200
+    ids = [m["id"] for m in res.json()["models"]]
+    assert "gemini-3.5-transcribe" not in ids
+    assert "gemini-2.5-flash-native-audio-preview" not in ids
+    assert ids == ["gemini-2.5-pro", "gemini-2.5-flash"]
+    assert probe_payloads and all(
+        (p.get("generationConfig") or {}).get("maxOutputTokens", 0) >= 256
+        for p in probe_payloads
+    )
+
+
+@pytest.mark.asyncio
+async def test_byok_resolver_handles_multiple_keys_without_silent_fallback(monkeypatch):
+    """In manual mode with 2 keys and blank or obsolete transcribe model, BYOK still resolves user key."""
+    uid = "multi-key-byok-user"
+    invalidate_user_byok_cache(uid)
+    enc_google = encrypt_key("AIzaSy-user-google-1234")
+    enc_groq = encrypt_key("gsk_user_groq_5678")
+
+    class _MockTable:
+        def __init__(self, name):
+            self.name = name
+
+        def select(self, *_):
+            return self
+
+        def eq(self, *_):
+            return self
+
+        def neq(self, *_):
+            return self
+
+        def execute(self):
+            if self.name == "user_model_preferences":
+                return MagicMock(
+                    data=[
+                        {
+                            "user_id": uid,
+                            "mode": "manual",
+                            "model_id": "gemini-3.5-transcribe",
+                            "provider_credential_id": None,
+                        }
+                    ]
+                )
+            return MagicMock(
+                data=[
+                    {
+                        "id": "cred-google",
+                        "provider_id": "google",
+                        "status": "valid",
+                        "is_default_for_provider": True,
+                        **enc_google,
+                    },
+                    {
+                        "id": "cred-groq",
+                        "provider_id": "groq",
+                        "status": "valid",
+                        "is_default_for_provider": False,
+                        **enc_groq,
+                    },
+                ]
+            )
+
+    mock_supa = MagicMock()
+    mock_supa.table.side_effect = _MockTable
+    monkeypatch.setattr("backend.core.byok.get_supabase_admin", lambda: mock_supa)
+
+    cfg = await resolve_user_byok(uid)
+    assert cfg is not None
+    assert cfg["model"] == ""
+    assert cfg["provider"] == "google"
+
+
+@pytest.mark.asyncio
+async def test_manual_mode_never_silently_falls_back_to_system_pool(monkeypatch):
+    """When manual BYOK mode fails or lacks an active key, MeetMaxxing AI system pool must NEVER execute."""
+    from backend.core import llm_fallback
+
+    uid = "manual-no-leak-user"
+    enc_google = encrypt_key("AIzaSy-manual-broken-key")
+    enc_google.update(
+        {
+            "id": "cred-broken-google",
+            "user_id": uid,
+            "provider_id": "google",
+            "is_default_for_provider": True,
+            "status": "valid",
+        }
+    )
+
+    from backend.tests.mock_db import MockSupabaseAdmin
+
+    mock_db = MockSupabaseAdmin(
+        {
+            "user_model_preferences": [
+                {
+                    "user_id": uid,
+                    "feature_scope": "default_chat",
+                    "mode": "manual",
+                    "model_id": "gemini-dynamic-flash",
+                    "provider_credential_id": "cred-broken-google",
+                }
+            ],
+            "user_api_keys": [enc_google],
+        }
+    )
+    monkeypatch.setattr("backend.core.byok.get_supabase_admin", lambda: mock_db)
+    monkeypatch.setattr("backend.core.config.settings.GEMINI_API_KEY", "sys-key")
+    monkeypatch.setattr("backend.core.config.settings.GROQ_API_KEY", "gsk_sys")
+
+    system_invoked = []
+
+    async def _fail_if_called(*_args, **_kwargs):
+        system_invoked.append(True)
+        return ("SYSTEM RESPONSE", "MeetMaxxing AI (Gemini)")
+
+    for tier in llm_fallback._ROUTER.providers:
+        monkeypatch.setattr(tier, "execute", _fail_if_called)
+
+    async def _fake_post(url, headers=None, json=None, timeout=None):
+        return httpx.Response(
+            403,
+            json={"error": {"message": "Permission denied"}},
+            request=httpx.Request("POST", url),
+        )
+
+    async def _fake_get(url, headers=None, timeout=None):
+        return httpx.Response(403, json={}, request=httpx.Request("GET", url))
+
+    fake_http = type(
+        "FakeHttp",
+        (),
+        {"post": staticmethod(_fake_post), "get": staticmethod(_fake_get)},
+    )()
+    monkeypatch.setattr(llm_fallback, "get_http_client", lambda: fake_http)
+
+    _text, powered_by = await llm_fallback.generate_content_with_fallback(
+        "semantic search", user_id=uid, response_format_json=True, bypass_cache=True
+    )
+    assert system_invoked == []
+    assert "MeetMaxxing AI" not in powered_by
+    assert powered_by == "BYOK: Google (Unavailable)"
+
+
+@pytest.mark.asyncio
+async def test_google_429_rpm_vs_limit_zero_and_gemma_compatibility(monkeypatch):
+    """Distinguish transient RPM 429 from limit:0 quota and fold system prompt cleanly for Gemma."""
+    from backend.core.byok import GoogleByokClient
+
+    _, code_rpm, _ = _normalize_http_response(
+        429,
+        '{"error":{"message":"Quota exceeded for quota metric Generate Content API requests per minute","status":"RESOURCE_EXHAUSTED"}}',
+    )
+    assert code_rpm == "rate_limit_exceeded"
+
+    _, code_zero, _ = _normalize_http_response(
+        429,
+        '{"error":{"message":"Quota exceeded for metric free_tier_requests, limit: 0","status":"RESOURCE_EXHAUSTED"}}',
+    )
+    assert code_zero == "insufficient_quota"
+
+    sent_bodies = []
+
+    async def _fake_post(url, headers=None, json=None, timeout=None):
+        sent_bodies.append(json)
+        return httpx.Response(
+            200,
+            json={"candidates": [{"content": {"parts": [{"text": "gemma answer"}]}}]},
+            request=httpx.Request("POST", url),
+        )
+
+    fake_http = type("FakeHttp", (), {"post": staticmethod(_fake_post)})()
+    reply = await GoogleByokClient().generate(
+        fake_http,
+        "gemma-3-27b-it",
+        "AIzaSy-test",
+        "Summarize",
+        "You are concise.",
+        0.2,
+        200,
+        True,
+    )
+    assert reply == "gemma answer"
+    assert "systemInstruction" not in sent_bodies[0]
+    assert "responseMimeType" not in sent_bodies[0]["generationConfig"]
+    assert "You are concise." in sent_bodies[0]["contents"][0]["parts"][0]["text"]
+
+
+@pytest.mark.asyncio
+async def test_embeddings_prefer_google_byok_key(monkeypatch):
+    from backend.memory import embeddings
+
+    embeddings._embed_cache.clear()
+    used_keys: list[str] = []
+
+    async def _fake_google_key(uid: str | None):
+        return "AIzaSyByokUserKey1234567890" if uid == "user-google-byok" else None
+
+    class _FakeGenaiClient:
+        def __init__(self, api_key: str):
+            self.api_key = api_key
+            self.aio = MagicMock()
+
+            async def _embed_content(**kwargs):
+                used_keys.append(self.api_key)
+                emb = MagicMock()
+                emb.values = [0.25, 0.75]
+                res = MagicMock()
+                res.embeddings = [emb]
+                return res
+
+            self.aio.models.embed_content = _embed_content
+
+    monkeypatch.setattr(embeddings, "resolve_user_google_key", _fake_google_key)
+    monkeypatch.setattr(embeddings.genai, "Client", _FakeGenaiClient)
+
+    vec = await embeddings.embed_query(
+        "byok semantic search", user_id="user-google-byok"
+    )
+    assert vec == [0.25, 0.75]
+    assert used_keys == ["AIzaSyByokUserKey1234567890"]

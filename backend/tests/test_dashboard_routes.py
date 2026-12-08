@@ -91,21 +91,31 @@ def client(monkeypatch, mock_db):
     monkeypatch.setattr(
         "backend.api.routes_dashboard.get_supabase_admin", lambda: mock_db
     )
+
+    async def _fake_llm(*_args, **_kwargs):
+        return (
+            '{"suggested_title": "Deployment Technical Check", "alternatives": ["Audio Setup Review", "Release Readiness Sync"]}',
+            "MeetMaxxing AI (Test)",
+        )
+
+    monkeypatch.setattr(
+        "backend.core.llm_fallback.generate_content_with_fallback", _fake_llm
+    )
     with TestClient(app) as c:
         yield c
-    app.dependency_overrides.clear()
+    app.dependency_overrides.pop(get_current_user, None)
 
 
 def test_suggest_meeting_title_success(client):
     resp = client.post(f"/dashboard/meetings/{VALID_MEETING_ID}/suggest-title")
     assert resp.status_code == 200
     data = resp.json()
-    assert "suggested_title" in data
-    assert isinstance(data["suggested_title"], str)
-    assert len(data["suggested_title"]) > 0
-    assert "alternatives" in data
-    assert isinstance(data["alternatives"], list)
-    assert len(data["alternatives"]) >= 1
+    assert data["suggested_title"] == "Deployment Technical Check"
+    assert data["alternatives"] == [
+        "Deployment Technical Check",
+        "Audio Setup Review",
+        "Release Readiness Sync",
+    ]
 
 
 def test_suggest_meeting_title_not_found(client):
@@ -119,8 +129,8 @@ def test_suggest_meeting_title_api_prefix(client):
     resp = client.post(f"/api/dashboard/meetings/{VALID_MEETING_ID}/suggest-title")
     assert resp.status_code == 200
     data = resp.json()
-    assert "suggested_title" in data
-    assert isinstance(data["suggested_title"], str)
+    assert data["suggested_title"] == "Deployment Technical Check"
+    assert len(data["alternatives"]) == 3
 
 
 def test_suggest_meeting_title_cross_org_rejected(client):
@@ -143,8 +153,9 @@ def test_suggest_meeting_title_payload_fallback(client):
     )
     assert resp.status_code == 200
     data = resp.json()
-    assert "suggested_title" in data
-    assert isinstance(data["suggested_title"], str)
-    assert len(data["suggested_title"]) > 0
-    assert "alternatives" in data
-    assert isinstance(data["alternatives"], list)
+    assert data["suggested_title"] == "Deployment Technical Check"
+    assert data["alternatives"] == [
+        "Deployment Technical Check",
+        "Audio Setup Review",
+        "Release Readiness Sync",
+    ]

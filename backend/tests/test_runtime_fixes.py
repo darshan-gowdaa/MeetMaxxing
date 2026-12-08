@@ -72,20 +72,43 @@ async def test_es256_jwks_local_verification(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_openrouter_402_jumps_to_free_model(monkeypatch):
-    llm_fallback._openrouter_credits_low_until = 0.0
-    llm_fallback.rate_limiter.health.clear()
-    llm_fallback.rate_limiter.buckets.clear()
-
     monkeypatch.setattr("backend.core.config.settings.GEMINI_API_KEY", "")
     monkeypatch.setattr("backend.core.config.settings.OPENROUTER_API_KEY", "sk-or-test")
     monkeypatch.setattr("backend.core.config.settings.GROQ_API_KEY", "")
     monkeypatch.setattr("backend.core.config.settings.PERPLEXITY_API_KEY", "")
 
     calls = []
+    json_modes = []
+
+    async def fake_get(url, headers=None, timeout=None):
+        assert "openrouter.ai/api/v1/models" in url
+        resp = MagicMock()
+        resp.status_code = 200
+        resp.json.return_value = {
+            "data": [
+                {
+                    "id": "vendor/paid-flagship-pro",
+                    "pricing": {"prompt": "0.00001", "completion": "0.00002"},
+                    "context_length": 128000,
+                },
+                {
+                    "id": "vendor/paid-secondary",
+                    "pricing": {"prompt": "0.000005", "completion": "0.00001"},
+                    "context_length": 128000,
+                },
+                {
+                    "id": "openrouter/free",
+                    "pricing": {"prompt": "0", "completion": "0"},
+                    "context_length": 128000,
+                },
+            ]
+        }
+        return resp
 
     async def fake_post(url, headers=None, json=None, timeout=None):
         model = json["model"]
         calls.append(model)
+        json_modes.append("response_format" in json)
         resp = MagicMock()
         if model == "openrouter/free":
             resp.status_code = 200
@@ -96,24 +119,22 @@ async def test_openrouter_402_jumps_to_free_model(monkeypatch):
         return resp
 
     fake_client = MagicMock()
+    fake_client.get = AsyncMock(side_effect=fake_get)
     fake_client.post = AsyncMock(side_effect=fake_post)
     monkeypatch.setattr(llm_fallback, "get_http_client", lambda: fake_client)
 
     text, provider = await llm_fallback.generate_content_with_fallback(
-        "Suggest title", bypass_cache=True
+        "Suggest title", response_format_json=True, bypass_cache=True
     )
     assert text == "Title OK"
-    assert "openrouter/free" in provider
-    # Paid model #1 triggers 402, remaining paid models skipped cleanly
-    assert calls == ["google/gemini-2.5-flash", "openrouter/free"]
+    assert provider == "MeetMaxxing AI (OpenRouter - openrouter/free)"
+    assert calls == ["vendor/paid-flagship-pro", "openrouter/free"]
+    # Free OpenRouter models skip response_format JSON strict mode
+    assert json_modes == [True, False]
 
 
 @pytest.mark.asyncio
 async def test_groq_discovers_enabled_models(monkeypatch):
-    llm_fallback._DISCOVERED_MODELS_CACHE.clear()
-    llm_fallback.rate_limiter.health.clear()
-    llm_fallback.rate_limiter.buckets.clear()
-
     monkeypatch.setattr("backend.core.config.settings.GEMINI_API_KEY", "")
     monkeypatch.setattr("backend.core.config.settings.OPENROUTER_API_KEY", "")
     monkeypatch.setattr("backend.core.config.settings.GROQ_API_KEY", "gsk_test")
@@ -124,14 +145,21 @@ async def test_groq_discovers_enabled_models(monkeypatch):
         resp.status_code = 200
         resp.json.return_value = {
             "data": [
-                {"id": "whisper-large-v3"},
-                {"id": "openai/gpt-oss-20b"},
+                {"id": "whisper-audio-v9", "active": True},
+                {"id": "custom/decommissioned-70b", "active": False},
+                {"id": "groq/compound-beta", "active": True},
+                {
+                    "id": "vendor/dynamic-chat-32b",
+                    "active": True,
+                    "context_window": 131072,
+                },
             ]
         }
         return resp
 
     async def fake_post(url, headers=None, json=None, timeout=None):
-        assert json["model"] == "openai/gpt-oss-20b"
+        assert json["model"] == "vendor/dynamic-chat-32b"
+        assert "max_completion_tokens" in json and "max_tokens" not in json
         resp = MagicMock()
         resp.status_code = 200
         resp.json.return_value = {"choices": [{"message": {"content": "Groq OK"}}]}
@@ -146,7 +174,56 @@ async def test_groq_discovers_enabled_models(monkeypatch):
         "Suggest title", bypass_cache=True
     )
     assert text == "Groq OK"
-    assert "openai/gpt-oss-20b" in provider
+    assert provider == "MeetMaxxing AI (Groq - vendor/dynamic-chat-32b)"
+
+
+@pytest.mark.asyncio
+async def test_openai_compat_auto_swaps_max_completion_tokens(monkeypatch):
+    monkeypatch.setattr("backend.core.config.settings.GEMINI_API_KEY", "")
+    monkeypatch.setattr("backend.core.config.settings.OPENROUTER_API_KEY", "sk-or-swap")
+    monkeypatch.setattr("backend.core.config.settings.GROQ_API_KEY", "")
+    monkeypatch.setattr("backend.core.config.settings.PERPLEXITY_API_KEY", "")
+
+    seen_payloads = []
+
+    async def fake_get(url, headers=None, timeout=None):
+        resp = MagicMock()
+        resp.status_code = 200
+        resp.json.return_value = {
+            "data": [
+                {
+                    "id": "vendor/future-reasoning-model",
+                    "pricing": {"prompt": "0.001", "completion": "0.002"},
+                }
+            ]
+        }
+        return resp
+
+    async def fake_post(url, headers=None, json=None, timeout=None):
+        seen_payloads.append(dict(json))
+        resp = MagicMock()
+        if "max_tokens" in json:
+            resp.status_code = 400
+            resp.text = "Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead."
+            return resp
+        resp.status_code = 200
+        resp.json.return_value = {
+            "choices": [{"message": {"content": "Auto-swapped OK"}}]
+        }
+        return resp
+
+    fake_client = MagicMock()
+    fake_client.get = AsyncMock(side_effect=fake_get)
+    fake_client.post = AsyncMock(side_effect=fake_post)
+    monkeypatch.setattr(llm_fallback, "get_http_client", lambda: fake_client)
+
+    text, provider = await llm_fallback.generate_content_with_fallback(
+        "hi", bypass_cache=True
+    )
+    assert text == "Auto-swapped OK"
+    assert "vendor/future-reasoning-model" in provider
+    assert "max_tokens" in seen_payloads[0]
+    assert "max_completion_tokens" in seen_payloads[1]
 
 
 def test_cors_headers_preserved_on_unhandled_500(monkeypatch):

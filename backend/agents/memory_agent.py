@@ -95,7 +95,7 @@ class MemoryAgent(BaseRagAgent):
 
         async def _fetch_qdrant() -> list[Any]:
             try:
-                q_vec = await embed_query(question)
+                q_vec = await embed_query(question, user_id=user_id)
                 raw_res = await search_memories(
                     query_vector=q_vec, memory_filter=mem_filter, limit=15
                 )

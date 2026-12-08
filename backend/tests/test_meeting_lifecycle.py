@@ -400,14 +400,13 @@ async def test_run_end_pipeline_reprocess_idempotent_and_status_preservation(
 async def test_qdrant_fallback_recovers_after_cooldown(monkeypatch):
     from backend.memory import qdrant_client
 
-    orig_url = qdrant_client.settings.QDRANT_URL
     monkeypatch.setattr(
         qdrant_client.settings, "QDRANT_URL", "https://qdrant.example.com"
     )
-    qdrant_client._client = None
-    qdrant_client._collection_ensured = False
-    qdrant_client._is_fallback = False
-    qdrant_client._fallback_since = 0.0
+    monkeypatch.setattr(qdrant_client, "_client", None)
+    monkeypatch.setattr(qdrant_client, "_collection_ensured", False)
+    monkeypatch.setattr(qdrant_client, "_is_fallback", False)
+    monkeypatch.setattr(qdrant_client, "_fallback_since", 0.0)
 
     created = []
 
@@ -441,10 +440,6 @@ async def test_qdrant_fallback_recovers_after_cooldown(monkeypatch):
     assert c3.tag == "remote"
     assert qdrant_client._is_fallback is False
     assert created == ["remote", "memory", "remote"]
-    qdrant_client._client = None
-    qdrant_client._collection_ensured = False
-    qdrant_client._is_fallback = False
-    qdrant_client.settings.QDRANT_URL = orig_url
 
 
 @pytest.mark.asyncio

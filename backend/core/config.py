@@ -28,9 +28,9 @@ class Settings(BaseSettings):
     QDRANT_API_KEY: str = ""
     QDRANT_COLLECTION: str = "meetmaxxing_memories"
 
-    # Google / Gemini
+    # Google / Gemini (optional model override; discovered dynamically when blank)
     GEMINI_API_KEY: str = "your-gemini-api-key"
-    GEMINI_FLASH_MODEL: str = "gemini-2.5-flash"
+    GEMINI_FLASH_MODEL: str = ""
     GEMINI_EMBEDDING_MODEL: str = "gemini-embedding-001"
     EMBEDDING_DIM: int = 768
 

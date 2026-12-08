@@ -209,7 +209,7 @@ export default function ApiKeysPage() {
         </div>
       ) : (
         <div className="flex flex-col gap-8">
-          <ModelSelection keys={keys} onAddKey={handleScrollToProviders} />
+          <ModelSelection keys={keys} providers={providers} onAddKey={handleScrollToProviders} />
 
           <div className="flex flex-col gap-8">
             {providers.filter(p => keys.some(k => k.provider_id === p.id)).length > 0 && (
@@ -259,8 +259,8 @@ export default function ApiKeysPage() {
  {[...providers]
  .filter(p => !keys.some(k => k.provider_id === p.id))
  .sort((a, b) => {
- const aFree = a.pricing === 'Free Tier' || ['google', 'groq', 'mistral', 'openrouter'].includes(a.id);
- const bFree = b.pricing === 'Free Tier' || ['google', 'groq', 'mistral', 'openrouter'].includes(b.id);
+ const aFree = a.pricing === 'Free Tier';
+ const bFree = b.pricing === 'Free Tier';
  if (aFree && !bFree) return -1;
  if (!aFree && bFree) return 1;
  return 0;

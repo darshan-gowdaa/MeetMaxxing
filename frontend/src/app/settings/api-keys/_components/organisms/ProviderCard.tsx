@@ -32,9 +32,7 @@ export function ProviderCard({
   };
   const domain = domains[provider.id];
 
-  const isFree =
-    provider.pricing === "Free Tier" ||
-    ["google", "groq", "mistral", "openrouter"].includes(provider.id);
+  const isFree = provider.pricing === "Free Tier";
 
   const activeKey = apiKeys.find((k) => k.is_default_for_provider) || apiKeys[0];
   const isChecking = apiKeys.some((k) => k.status === "unchecked");

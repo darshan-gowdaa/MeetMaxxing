@@ -82,21 +82,21 @@ def test_context_chat_and_memory_query_block_cross_org(security_client):
 
 
 def test_settings_blocks_internal_slack_webhook_ssrf(security_client):
-    r1 = security_client.patch(
-        "/api/settings/",
-        json={
-            "integrations": {
-                "slack_webhook": "http://169.254.169.254/latest/meta-data/"
-            }
-        },
-    )
-    assert r1.status_code == 400
-
-    r2 = security_client.patch(
-        "/api/settings/",
-        json={"integrations": {"zoom_webhook": "http://127.0.0.1:8000/internal"}},
-    )
-    assert r2.status_code == 400
+    for bad_url in (
+        "http://169.254.169.254/latest/meta-data/",
+        "http://127.0.0.1:8000/internal",
+        "http://[::1]:8000/admin",
+        "http://10.0.0.5/hook",
+        "http://localhost/webhook",
+        "file:///etc/passwd",
+    ):
+        resp = security_client.patch(
+            "/api/settings/",
+            json={"integrations": {"slack_webhook": bad_url}},
+        )
+        assert resp.status_code == 400, (
+            f"Expected 400 for {bad_url}, got {resp.status_code}"
+        )
 
 
 @pytest.mark.asyncio

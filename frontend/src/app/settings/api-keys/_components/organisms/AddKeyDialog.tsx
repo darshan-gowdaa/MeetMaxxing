@@ -21,18 +21,21 @@ import { BACKEND_URL } from "@/lib/api";
 import { broadcastExtensionKeySync, toUserError } from "@/lib/errors";
 
 function rankGoogleModel(id: string, cw?: number): { score: number; tier: string } {
-  const m = id.toLowerCase();
-  let score = 50;
-  if (m.includes("2.5-pro") || m.includes("3-pro") || m.includes("ultra")) score = 95;
-  else if (m.includes("2.5-flash")) score = 86;
-  else if (m.includes("2.0-flash")) score = 74;
-  else if (m.includes("1.5-pro")) score = 68;
-  else if (m.includes("1.5-flash")) score = 58;
-  if (m.includes("thinking") || m.includes("reasoning")) score += 4;
-  if (m.includes("lite")) score -= 8;
-  if (m.includes("preview") || m.includes("exp")) score -= 1;
-  if (cw && cw > 0) score += Math.min(2, Math.log10(cw) * 0.2);
-  const tier = score >= 88 ? "Frontier" : score >= 76 ? "Flagship" : score >= 60 ? "Balanced" : "Fast";
+  const m = id.toLowerCase().replace(/^models\//, "");
+  let score = 52;
+  const verMatch = m.match(/(?:^|[/\-_a-z])(\d+)(?:[.\-_](\d+))?(?:$|[.\-_a-z])/);
+  if (verMatch) {
+    const major = Number(verMatch[1]);
+    const minor = Number(verMatch[2] || 0);
+    if (major <= 20) score += Math.min(22, major * 4.2 + minor * 1.1);
+  }
+  if (/reasoning|thinking/.test(m)) score += 12;
+  if (/pro|ultra|max|heavy/.test(m)) score += 10;
+  else if (/flash-lite|nano|micro|lite/.test(m)) score -= 10;
+  else if (/flash/.test(m)) score -= 1.5;
+  if (/preview|exp|-\d{8}/.test(m)) score -= 1;
+  if (cw && cw > 0) score += Math.min(5, Math.log10(Math.max(cw / 1000, 1)) * 1.6);
+  const tier = score >= 82 ? "Frontier" : score >= 70 ? "Flagship" : score >= 58 ? "Balanced" : "Fast";
   return { score: Math.round(score * 100) / 100, tier };
 }
 
@@ -98,41 +101,60 @@ export function AddKeyDialog({
   ): Promise<PreflightTestResponse> => {
     const t0 = performance.now();
     try {
-      const res = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`,
-        { method: "GET", signal }
-      );
-      const latency_ms = Math.round(performance.now() - t0);
-      const payload = await res.json().catch(() => ({}));
-      if (res.ok) {
-        const candidates: DiscoveredModel[] = Array.isArray(payload.models)
-          ? payload.models
-              .filter(
-                (m: { name?: string; supportedGenerationMethods?: string[] }) =>
-                  Array.isArray(m.supportedGenerationMethods) &&
-                  m.supportedGenerationMethods.includes("generateContent") &&
-                  !/embedding|imagen|tts|whisper|audio|veo|lyria|aqa|robotics/i.test(m.name || "")
-              )
-              .map((m: { name?: string; displayName?: string; inputTokenLimit?: number }) => {
-                const id = (m.name || "").replace(/^models\//, "");
-                const { score, tier } = rankGoogleModel(id, m.inputTokenLimit);
-                return {
-                  id,
-                  name: m.displayName || id,
-                  context_window: m.inputTokenLimit,
-                  intelligence_score: score,
-                  intelligence_tier: tier,
-                };
-              })
-              .filter((m: DiscoveredModel) => Boolean(m.id))
-              .sort((a: DiscoveredModel, b: DiscoveredModel) => (b.intelligence_score || 0) - (a.intelligence_score || 0))
-          : [];
+      let pageToken: string | undefined;
+      let res: Response | null = null;
+      let payload: { models?: unknown[]; nextPageToken?: string; error?: { message?: string } } = {};
+      const allRawModels: { name?: string; displayName?: string; inputTokenLimit?: number; supportedGenerationMethods?: string[] }[] = [];
 
-        // Probe every listed chat model concurrently (max 5 at a time) so only working models appear
+      for (let page = 0; page < 5; page++) {
+        const qs = new URLSearchParams({ key: apiKey, pageSize: "1000" });
+        if (pageToken) qs.set("pageToken", pageToken);
+        res = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models?${qs.toString()}`,
+          { method: "GET", signal }
+        );
+        payload = await res.json().catch(() => ({}));
+        if (!res.ok) break;
+        if (Array.isArray(payload.models)) {
+          allRawModels.push(
+            ...(payload.models as { name?: string; displayName?: string; inputTokenLimit?: number; supportedGenerationMethods?: string[] }[])
+          );
+        }
+        pageToken = payload.nextPageToken;
+        if (!pageToken) break;
+      }
+
+      const latency_ms = Math.round(performance.now() - t0);
+      if (res?.ok) {
+        const candidates: DiscoveredModel[] = allRawModels
+          .filter(
+            (m) =>
+              Array.isArray(m.supportedGenerationMethods) &&
+              m.supportedGenerationMethods.includes("generateContent") &&
+              !/embedding|imagen|-image|image-preview|tts|whisper|audio|transcribe|deep-research|computer-use|nano-banana|-live|veo|lyria|aqa|robotics/i.test(
+                m.name || ""
+              )
+          )
+          .map((m) => {
+            const id = (m.name || "").replace(/^models\//, "");
+            const { score, tier } = rankGoogleModel(id, m.inputTokenLimit);
+            return {
+              id,
+              name: m.displayName || id,
+              context_window: m.inputTokenLimit,
+              intelligence_score: score,
+              intelligence_tier: tier,
+            };
+          })
+          .filter((m: DiscoveredModel) => Boolean(m.id))
+          .sort((a: DiscoveredModel, b: DiscoveredModel) => (b.intelligence_score || 0) - (a.intelligence_score || 0));
+
+        // Probe top ranked candidates concurrently so working Gemini models surface fast
         const working: DiscoveredModel[] = [];
-        const concurrency = 5;
-        for (let i = 0; i < candidates.length && !signal.aborted; i += concurrency) {
-          const batch = candidates.slice(i, i + concurrency);
+        const probePool = candidates.slice(0, 24);
+        const concurrency = 6;
+        for (let i = 0; i < probePool.length && !signal.aborted; i += concurrency) {
+          const batch = probePool.slice(i, i + concurrency);
           const probed = await Promise.all(
             batch.map(async (model) => {
               const pt0 = performance.now();
@@ -144,7 +166,7 @@ export function AddKeyDialog({
                     headers: { "Content-Type": "application/json" },
                     body: JSON.stringify({
                       contents: [{ role: "user", parts: [{ text: "hi" }] }],
-                      generationConfig: { maxOutputTokens: 1 },
+                      generationConfig: { maxOutputTokens: 1024 },
                     }),
                     signal,
                   }
@@ -195,8 +217,8 @@ export function AddKeyDialog({
       if (
         lower.includes("api_key_invalid") ||
         lower.includes("key not valid") ||
-        res.status === 401 ||
-        res.status === 403
+        res?.status === 401 ||
+        res?.status === 403
       ) {
         return {
           valid: false,
@@ -225,13 +247,13 @@ export function AddKeyDialog({
     const trimmedKey = keyValue.trim();
     if (!trimmedKey || !token) return;
     testAbortRef.current?.abort();
-    const ctrl = new AbortController();
+      const ctrl = new AbortController();
     testAbortRef.current = ctrl;
     let timedOut = false;
     const timeoutId = setTimeout(() => {
       timedOut = true;
       ctrl.abort();
-    }, 20000);
+    }, 30000);
     setTesting(true);
     setVerifiedInBrowser(false);
     discoveredModelsRef.current = [];

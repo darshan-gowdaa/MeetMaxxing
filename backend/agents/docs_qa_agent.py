@@ -51,7 +51,7 @@ class DocsQAAgent(BaseRagAgent):
             speaker_name=filters.get("speaker_name"),
             topic="uploaded_context",
         )
-        query_vec = await embed_query(question)
+        query_vec = await embed_query(question, user_id=user_id)
         results = await search_memories(
             query_vector=query_vec, memory_filter=mem_filter, limit=6
         )

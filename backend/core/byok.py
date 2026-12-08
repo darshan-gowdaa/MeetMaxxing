@@ -16,25 +16,11 @@ from loguru import logger
 from .config import settings
 from .database import get_supabase_admin
 
-_BYOK_CACHE: TTLCache[str, tuple[float, dict[str, Any] | None]] = TTLCache(
+_BYOK_CACHE: TTLCache[str, tuple[float, dict[str, Any] | None, str]] = TTLCache(
     maxsize=1000, ttl=30.0
 )
 _CACHE_TTL_SECONDS = 30.0
 _BYOK_EPOCHS: dict[str, int] = {}
-
-_PROVIDER_PREFIX_RULES: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = (
-    ("openrouter", ("openrouter/",), (":free",)),
-    ("groq", ("openai/gpt-oss", "qwen/"), ()),
-)
-_PROVIDER_CONTAINS_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("groq", ("allam", "llama")),
-    ("anthropic", ("claude",)),
-    ("google", ("gemini", "gemma-")),
-    ("openai", ("gpt", "o1", "o3", "o4")),
-    ("perplexity", ("sonar",)),
-    ("deepseek", ("deepseek",)),
-    ("mistral", ("mistral",)),
-)
 
 
 class KeyEnvelopeCrypto:
@@ -94,18 +80,14 @@ class ByokResolver:
 
     @staticmethod
     def infer_provider(model_id: str) -> str:
+        """Infer provider only from explicit namespace conventions, avoiding hardcoded model lists."""
         m = model_id.lower().strip()
-        for provider, prefixes, suffixes in _PROVIDER_PREFIX_RULES:
-            if (prefixes and m.startswith(prefixes)) or (
-                suffixes and m.endswith(suffixes)
-            ):
-                return provider
-        for provider, needles in _PROVIDER_CONTAINS_RULES:
-            if any(
-                m.startswith(n) if n in {"gemma-", "o1", "o3", "o4"} else n in m
-                for n in needles
-            ):
-                return provider
+        if not m:
+            return ""
+        if m.startswith("openrouter/") or m.endswith(":free"):
+            return "openrouter"
+        if m.startswith("models/"):
+            return "google"
         return ""
 
     @staticmethod
@@ -129,6 +111,7 @@ class ByokResolver:
             if pref_credential_id
             else None
         )
+        # Honor explicit saved credential selection first unless a distinct provider prefix overrides it
         if by_cred and (not provider_id or by_cred.get("provider_id") == provider_id):
             return by_cred, by_cred.get("provider_id", provider_id)
 
@@ -139,31 +122,28 @@ class ByokResolver:
             if match:
                 return match, provider_id
 
-        openrouter = cls._pick_default(
-            [k for k in keys if k.get("provider_id") == "openrouter"]
-        )
-        if openrouter:
-            return openrouter, "openrouter"
-
         if by_cred:
             return by_cred, by_cred.get("provider_id", "")
 
-        if len(keys) == 1:
-            return keys[0], keys[0].get("provider_id", "")
+        fallback_key = cls._pick_default(keys)
+        if fallback_key:
+            return fallback_key, fallback_key.get("provider_id", "")
 
         return None, provider_id
 
     @classmethod
-    async def resolve(cls, user_id: str | None) -> dict[str, Any] | None:
+    async def resolve_with_mode(
+        cls, user_id: str | None
+    ) -> tuple[dict[str, Any] | None, str]:
         if not user_id:
-            return None
+            return None, "smart"
 
         now = time.time()
         epoch = _BYOK_EPOCHS.get(user_id, 0)
         if user_id in _BYOK_CACHE:
-            ts, cached_val = _BYOK_CACHE[user_id]
+            ts, cached_val, cached_mode = _BYOK_CACHE[user_id]
             if now - ts < _CACHE_TTL_SECONDS:
-                return cached_val
+                return cached_val, cached_mode
 
         try:
             supabase = get_supabase_admin()
@@ -177,12 +157,18 @@ class ByokResolver:
                 )
             )
             prefs = pref_res.data[0] if pref_res.data else None
-            if not prefs or prefs.get("mode") != "manual":
+            mode = (prefs.get("mode") or "smart") if prefs else "smart"
+            if not prefs or mode != "manual":
                 if _BYOK_EPOCHS.get(user_id, 0) == epoch:
-                    _BYOK_CACHE[user_id] = (now, None)
-                return None
+                    _BYOK_CACHE[user_id] = (now, None, mode)
+                return None, mode
 
             chosen_model = (prefs.get("model_id") or "").strip()
+            if chosen_model:
+                from ..services.api_keys_adapters import is_chat_model
+
+                if not is_chat_model(chosen_model):
+                    chosen_model = ""
             pref_cred_id = prefs.get("provider_credential_id")
             inferred = cls.infer_provider(chosen_model)
 
@@ -201,8 +187,8 @@ class ByokResolver:
             )
             if not target:
                 if _BYOK_EPOCHS.get(user_id, 0) == epoch:
-                    _BYOK_CACHE[user_id] = (now, None)
-                return None
+                    _BYOK_CACHE[user_id] = (now, None, "manual")
+                return None, "manual"
 
             resolved = {
                 "provider": resolved_provider or target.get("provider_id", "custom"),
@@ -210,13 +196,16 @@ class ByokResolver:
                 "api_key": decrypt_key(target),
             }
             if _BYOK_EPOCHS.get(user_id, 0) == epoch:
-                _BYOK_CACHE[user_id] = (now, resolved)
-            return resolved
+                _BYOK_CACHE[user_id] = (now, resolved, "manual")
+            return resolved, "manual"
         except Exception as e:
             logger.warning("[BYOK] Failed to resolve user key: {}", e)
-            if _BYOK_EPOCHS.get(user_id, 0) == epoch:
-                _BYOK_CACHE[user_id] = (now, None)
-            return None
+            return None, "smart"
+
+    @classmethod
+    async def resolve(cls, user_id: str | None) -> dict[str, Any] | None:
+        cfg, _ = await cls.resolve_with_mode(user_id)
+        return cfg
 
 
 class ByokClientStrategy(ABC):
@@ -237,14 +226,51 @@ class ByokClientStrategy(ABC):
         """Invoke provider API and return trimmed text or None."""
 
 
+async def resolve_provider_models(
+    provider: str,
+    api_key: str,
+    *,
+    exclude: set[str] | None = None,
+) -> list[str]:
+    """Dynamically fetch & cache ranked chat model IDs for a BYOK provider without hardcoding."""
+    from ..services.api_keys_adapters import (
+        REGISTRY,
+        get_cached_models,
+        set_cached_models,
+    )
+
+    adapter = REGISTRY.get(provider)
+    if not adapter or not api_key:
+        return []
+    key_hash = hashlib.sha256(api_key.strip().encode()).hexdigest()[:16]
+    cache_key = f"byok:{provider}:listed:{key_hash}"
+    models = get_cached_models(cache_key)
+    if models is None:
+        try:
+            models = await adapter.fetch_models(api_key, verify=False)
+            if models:
+                set_cached_models(cache_key, models)
+        except Exception as exc:
+            logger.debug(
+                "[BYOK] Dynamic model discovery failed for {}: {}", provider, exc
+            )
+            models = []
+    skip = {m.strip().removeprefix("models/") for m in (exclude or set()) if m}
+    out: list[str] = []
+    for entry in models or []:
+        mid = str(entry.get("id") or "").strip().removeprefix("models/")
+        if mid and mid not in skip:
+            out.append(mid)
+    return out
+
+
 @dataclass(frozen=True)
 class OpenAICompatByokClient(ByokClientStrategy):
     """Unified strategy for OpenAI-compatible BYOK endpoints."""
 
     url: str
-    default_model: str
     provider_tag: str
-    timeout: float = 10.0
+    timeout: float = 12.0
     supports_json_mode: bool = True
     strip_openrouter_prefix: bool = False
     extra_headers: dict[str, str] = field(default_factory=dict)
@@ -262,12 +288,18 @@ class OpenAICompatByokClient(ByokClientStrategy):
     ) -> str | None:
         from .llm_fallback import _build_messages, _call_openai_compat
 
-        selected_model = model or self.default_model
+        selected_model = (model or "").strip()
         if self.strip_openrouter_prefix:
             if selected_model.startswith("openrouter/"):
-                selected_model = selected_model.replace("openrouter/", "")
-            if selected_model in {"auto", ""}:
-                selected_model = self.default_model
+                selected_model = selected_model.replace("openrouter/", "", 1)
+            if selected_model == "auto":
+                selected_model = ""
+        if not selected_model:
+            provider_id = self.provider_tag.removesuffix("-byok")
+            discovered = await resolve_provider_models(provider_id, api_key)
+            if not discovered:
+                return None
+            selected_model = discovered[0]
 
         return await _call_openai_compat(
             http_client=http_client,
@@ -298,8 +330,14 @@ class AnthropicByokClient(ByokClientStrategy):
         max_tokens: int,
         response_format_json: bool,
     ) -> str | None:
+        selected_model = (model or "").strip()
+        if not selected_model:
+            discovered = await resolve_provider_models("anthropic", api_key)
+            if not discovered:
+                return None
+            selected_model = discovered[0]
         payload: dict[str, Any] = {
-            "model": model or "claude-3-5-sonnet-latest",
+            "model": selected_model,
             "max_tokens": max_tokens,
             "temperature": temperature,
             "messages": [{"role": "user", "content": prompt}],
@@ -315,20 +353,49 @@ class AnthropicByokClient(ByokClientStrategy):
                 "Content-Type": "application/json",
             },
             json=payload,
-            timeout=12.0,
+            timeout=14.0,
         )
         if res.status_code == 200:
             content = res.json().get("content", [])
             if content and isinstance(content, list):
                 return content[0].get("text", "").strip()
         logger.warning(
-            "[BYOK Anthropic] status {}: {}", res.status_code, res.text[:120]
+            "[BYOK Anthropic] status {}: {}", res.status_code, res.text[:160]
         )
         return None
 
 
 class GoogleByokClient(ByokClientStrategy):
-    """Strategy for Google Gemini SDK with REST and US-relay fallback."""
+    """Strategy for Google Gemini REST/SDK with geo-block relay bypass and thinking extraction."""
+
+    @staticmethod
+    def _build_rest_body(
+        clean_model: str,
+        prompt: str,
+        system_instruction: str,
+        temperature: float,
+        max_tokens: int,
+        response_format_json: bool,
+    ) -> dict[str, Any]:
+        is_gemma = "gemma" in clean_model.lower()
+        effective_prompt = (
+            f"{system_instruction}\n\n{prompt}"
+            if (is_gemma and system_instruction)
+            else prompt
+        )
+        body: dict[str, Any] = {
+            "contents": [{"role": "user", "parts": [{"text": effective_prompt}]}],
+            # Ensure ample headroom so internal reasoning tokens never truncate visible text
+            "generationConfig": {
+                "temperature": temperature,
+                "maxOutputTokens": max(max_tokens, 2048),
+            },
+        }
+        if system_instruction and not is_gemma:
+            body["systemInstruction"] = {"parts": [{"text": system_instruction}]}
+        if response_format_json and not is_gemma:
+            body["generationConfig"]["responseMimeType"] = "application/json"
+        return body
 
     async def generate(
         self,
@@ -344,54 +411,54 @@ class GoogleByokClient(ByokClientStrategy):
         from ..services.api_keys_adapters import (
             _normalize_http_response,
             call_gemini_via_relay,
+            extract_gemini_text,
+            is_google_direct_blocked,
+            mark_google_direct_blocked,
         )
 
-        selected_model = model or "gemini-2.5-flash"
         clean_key = api_key.strip().strip('"').strip("'")
+        clean_model = (model or "").strip().removeprefix("models/")
+        if not clean_model:
+            discovered = await resolve_provider_models("google", clean_key)
+            if not discovered:
+                return None
+            clean_model = discovered[0]
+
+        rest_body = self._build_rest_body(
+            clean_model,
+            prompt,
+            system_instruction,
+            temperature,
+            max_tokens,
+            response_format_json,
+        )
+
+        # Fast-path straight to US relay when server region is already known geo-blocked
+        if is_google_direct_blocked():
+            relay_res = await call_gemini_via_relay(
+                f"models/{clean_model}:generateContent",
+                clean_key,
+                method="POST",
+                json_body=rest_body,
+                timeout=16.0,
+                client=http_client,
+            )
+            if relay_res is not None:
+                if relay_res.status_code == 200:
+                    text = extract_gemini_text(relay_res.json())
+                    if text:
+                        return text
+                logger.warning(
+                    "[BYOK Gemini Relay] model={} status={}: {}",
+                    clean_model,
+                    relay_res.status_code,
+                    (relay_res.text or "")[:180],
+                )
+            return None
+
+        # Try direct Google REST v1beta first (single hop, uniform schema, skips thought parts)
+        rest_url = f"https://generativelanguage.googleapis.com/v1beta/models/{clean_model}:generateContent"
         try:
-            from google import genai
-            from google.genai import types as genai_types
-
-            client = genai.Client(api_key=clean_key)
-            cfg: dict[str, Any] = {
-                "temperature": temperature,
-                "max_output_tokens": max_tokens,
-            }
-            if system_instruction:
-                cfg["system_instruction"] = system_instruction
-            if response_format_json:
-                cfg["response_mime_type"] = "application/json"
-            loop = asyncio.get_running_loop()
-            resp = await loop.run_in_executor(
-                None,
-                lambda: client.models.generate_content(
-                    model=selected_model,
-                    contents=prompt,
-                    config=genai_types.GenerateContentConfig(**cfg),
-                ),
-            )
-            if resp and resp.text:
-                return resp.text.strip()
-        except Exception as ge:
-            logger.warning("[BYOK Gemini SDK] failed: {}, trying REST", ge)
-            rest_body: dict[str, Any] = {
-                "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-                "generationConfig": {
-                    "temperature": temperature,
-                    "maxOutputTokens": max_tokens,
-                },
-            }
-            if system_instruction:
-                rest_body["systemInstruction"] = {
-                    "parts": [{"text": system_instruction}]
-                }
-            if response_format_json:
-                rest_body["generationConfig"]["responseMimeType"] = "application/json"
-
-            rest_url = (
-                f"https://generativelanguage.googleapis.com/v1beta/models/"
-                f"{selected_model}:generateContent"
-            )
             r_res = await http_client.post(
                 rest_url,
                 headers={
@@ -399,45 +466,58 @@ class GoogleByokClient(ByokClientStrategy):
                     "Content-Type": "application/json",
                 },
                 json=rest_body,
-                timeout=10.0,
+                timeout=14.0,
             )
-            if r_res.status_code != 200:
-                _, err_code, _ = _normalize_http_response(r_res.status_code, r_res.text)
-                if err_code == "location_unsupported":
-                    relay_res = await call_gemini_via_relay(
-                        f"models/{selected_model}:generateContent",
-                        clean_key,
-                        method="POST",
-                        json_body=rest_body,
-                        timeout=12.0,
-                        client=http_client,
-                    )
-                    if relay_res is not None:
-                        r_res = relay_res
             if r_res.status_code == 200:
-                candidates = r_res.json().get("candidates", [])
-                if candidates:
-                    parts = candidates[0].get("content", {}).get("parts", [])
-                    if parts:
-                        return parts[0].get("text", "").strip()
+                text = extract_gemini_text(r_res.json())
+                if text:
+                    return text
+            _, err_code, _ = _normalize_http_response(r_res.status_code, r_res.text)
+            if err_code == "location_unsupported":
+                mark_google_direct_blocked()
+                relay_res = await call_gemini_via_relay(
+                    f"models/{clean_model}:generateContent",
+                    clean_key,
+                    method="POST",
+                    json_body=rest_body,
+                    timeout=16.0,
+                    client=http_client,
+                )
+                if relay_res is not None:
+                    if relay_res.status_code == 200:
+                        text = extract_gemini_text(relay_res.json())
+                        if text:
+                            return text
+                    logger.warning(
+                        "[BYOK Gemini Relay] model={} status={}: {}",
+                        clean_model,
+                        relay_res.status_code,
+                        (relay_res.text or "")[:180],
+                    )
+            else:
+                logger.warning(
+                    "[BYOK Gemini REST] model={} status={}: {}",
+                    clean_model,
+                    r_res.status_code,
+                    (r_res.text or "")[:180],
+                )
+        except Exception as ge:
+            logger.warning("[BYOK Gemini REST] model={} failed: {!r}", clean_model, ge)
         return None
 
 
 BYOK_CLIENTS: dict[str, ByokClientStrategy] = {
     "openai": OpenAICompatByokClient(
         url="https://api.openai.com/v1/chat/completions",
-        default_model="gpt-4o",
         provider_tag="openai-byok",
         timeout=12.0,
     ),
     "groq": OpenAICompatByokClient(
         url="https://api.groq.com/openai/v1/chat/completions",
-        default_model="llama-3.3-70b-versatile",
         provider_tag="groq-byok",
     ),
     "openrouter": OpenAICompatByokClient(
         url="https://openrouter.ai/api/v1/chat/completions",
-        default_model="openai/gpt-4o-mini",
         provider_tag="openrouter-byok",
         strip_openrouter_prefix=True,
         extra_headers={
@@ -447,18 +527,15 @@ BYOK_CLIENTS: dict[str, ByokClientStrategy] = {
     ),
     "deepseek": OpenAICompatByokClient(
         url="https://api.deepseek.com/chat/completions",
-        default_model="deepseek-chat",
         provider_tag="deepseek-byok",
         timeout=12.0,
     ),
     "mistral": OpenAICompatByokClient(
         url="https://api.mistral.ai/v1/chat/completions",
-        default_model="mistral-large-latest",
         provider_tag="mistral-byok",
     ),
     "perplexity": OpenAICompatByokClient(
         url="https://api.perplexity.ai/chat/completions",
-        default_model="sonar",
         provider_tag="perplexity-byok",
         supports_json_mode=False,
     ),
@@ -474,6 +551,17 @@ encrypt_key = KeyEnvelopeCrypto.encrypt
 decrypt_key = KeyEnvelopeCrypto.decrypt
 _infer_provider_from_model = ByokResolver.infer_provider
 resolve_user_byok = ByokResolver.resolve
+resolve_user_byok_with_mode = ByokResolver.resolve_with_mode
+
+
+async def resolve_user_google_key(user_id: str | None) -> str | None:
+    """Return user's Google BYOK API key when BYOK mode resolves to Google."""
+    if not user_id:
+        return None
+    cfg = await resolve_user_byok(user_id)
+    if cfg and cfg.get("provider") == "google" and cfg.get("api_key"):
+        return str(cfg["api_key"])
+    return None
 
 
 def invalidate_user_byok_cache(user_id: str) -> None:
