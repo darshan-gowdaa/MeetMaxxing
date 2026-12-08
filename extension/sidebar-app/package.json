@@ -10,8 +10,12 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@lit/react": "^1.0.8",
+    "@m3e/react": "^2.14.1",
+    "@m3e/web": "^2.14.1",
     "@remixicon/react": "^4.9.0",
     "clsx": "^2.1.1",
+    "lit": "^3.3.3",
     "lucide-react": "^1.24.0",
     "react": "^19.2.7",
     "react-dom": "^19.2.7",

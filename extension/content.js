@@ -11,6 +11,7 @@ var meetingId = null;
 var meetingStartTime = Date.now();
 var maxParticipants = 1;
 var isInCallSession = false;
+var lastMeetCode = "";
 var consecutiveLeaveChecks = 0;
 var endCheckInterval = null;
 var stateDetectInterval = null; // periodic re-check until in-call detected
@@ -179,6 +180,7 @@ function isActuallyLeftMeeting() {
 
 function startMeeting() {
   const meetCode = getMeetCodeFromLocation();
+  if (meetCode) lastMeetCode = meetCode;
 
   if (!isConsentGiven()) {
     if (chrome?.runtime?.id) {
@@ -256,12 +258,19 @@ function endMeeting(notifyBackground = true) {
   cleanupUI();
 
   const endingId = meetingId;
+  const endingMeetCode = getMeetCodeFromLocation() || lastMeetCode;
   window.meetingId = meetingId = null;
   if (notifyBackground && endingId) {
-    safeSendMessage({ type: "END_MEETING", meetingId: endingId, title: document.title, maxParticipants, meetCode: getMeetCodeFromLocation() });
+    safeSendMessage({ type: "END_MEETING", meetingId: endingId, title: document.title, maxParticipants, meetCode: endingMeetCode });
   }
   if (chrome?.runtime?.id) {
     try { chrome.storage.local.remove(["currentMeetingId", "meetingDetected"]); } catch (e) {}
+  }
+  // If user stayed on the Meet room URL (e.g. post-leave screen with Rejoin button), resume polling
+  if (isOnMeetRoomUrl()) {
+    setTimeout(() => { if (!isInCallSession && isOnMeetRoomUrl()) startStatePolling(); }, 1500);
+  } else {
+    lastMeetCode = "";
   }
   console.log("[MeetMaxxing] Meeting ended cleanly.");
 }
@@ -334,8 +343,8 @@ document.addEventListener("click", (e) => {
   const btn = target?.closest?.('button, [role="button"]');
   if (btn) {
     const txt = (btn.innerText || btn.textContent || "").trim().toLowerCase();
-    if (txt === "join now" || txt === "ask to join" || txt === "switch here") {
-      console.log("[MeetMaxxing] User clicked Join Now. Polling for in-call state...");
+    if (txt === "join now" || txt === "ask to join" || txt === "switch here" || txt === "rejoin") {
+      console.log("[MeetMaxxing] User clicked Join/Rejoin. Polling for in-call state...");
       stopStatePolling();
       setTimeout(() => { detectMeetingState(); startStatePolling(); }, 1500);
     }

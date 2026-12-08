@@ -18,3 +18,14 @@ export interface CopilotUpdate {
   status?: string;
   powered_by?: string;
 }
+
+export interface ReleaseUpdateInfo {
+  version: string;
+  tagName: string;
+  name: string;
+  body: string;
+  publishedAt?: string;
+  releaseUrl: string;
+  downloadUrl: string;
+  currentVersion: string;
+}

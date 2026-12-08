@@ -1,21 +1,27 @@
 import { useState, useEffect, useRef, useCallback } from "react";
+import { M3eButton } from "@m3e/react/button";
 import { useCopilot } from "./hooks/useCopilot";
 import { Header, Footer, ErrorBanner } from "./components/skeleton/Layout";
 import { IdleState, EndedState, ExpiredState } from "./components/skeleton/States";
 import { LoginPrompt } from "./components/skeleton/LoginPrompt";
+import { M3eLoading } from "./components/atoms/M3eLoading";
 import { LiveTranscript } from "./components/organisms/LiveTranscript";
 import { SuggestionAgent } from "./components/organisms/SuggestionAgent";
 import { NextQuestionAgent } from "./components/organisms/NextQuestionAgent";
 import { RecapAgent } from "./components/organisms/RecapAgent";
 import { ContextAgent } from "./components/organisms/ContextAgent";
+import { UpdatePrompt } from "./components/organisms/UpdateDialog";
 
 export default function App() {
   const {
     authToken, authState, backendStarting, meetingId, meetingTitle, isEnded, transcriptLines, suggestions,
     nextQuestions, recap, errorMessage, isProcessing, isEnding, poweredBy, elapsedTime,
-    consentGiven, meetingDetected, ccUnavailable, tabAudioActive, tabAudioPending, grantConsent, toggleTabAudio,
-    triggerAction, clearTranscript, clearError, resetMeeting,
+    consentGiven, meetingDetected, ccUnavailable, tabAudioActive, tabAudioPending,
+    appVersion, isFxBrowser, availableUpdate, checkingUpdate, updateStatusText,
+    grantConsent, toggleTabAudio, triggerAction, clearTranscript, clearError, resetMeeting,
+    checkForUpdates, dismissUpdate, downloadUpdate,
   } = useCopilot();
+  const [updateDialogOpen, setUpdateDialogOpen] = useState(false);
 
   const [activeTab, setActiveTab] = useState<"live" | "transcript" | "rag" | "recap">(() =>
     (localStorage.getItem("meetmaxxing_activeTab") as any) || "live"
@@ -89,7 +95,7 @@ export default function App() {
       {hasNewContext && !isProcessing && <span className="absolute top-2 right-2 w-2 h-2 bg-risk rounded-full animate-pulse" />}
       {isProcessing ? (
         <span className="flex items-center gap-2">
-          <div className="md3-loading-indicator md3-loading-indicator-sm text-on-primary" />
+          <M3eLoading size="xs" className="text-on-primary" />
           <span className="transition-all duration-500 font-medium tracking-wide">{getDynamicLabels()[insightLabelIdx]}</span>
         </span>
       ) : (
@@ -109,7 +115,7 @@ export default function App() {
 
   const ColdStartBanner = () => (
     <div className="mx-3 mt-2 mb-1 px-4 py-3 rounded-[24px] bg-surface-container border border-border flex items-center gap-3 shadow-sm">
-      <div className="md3-loading-indicator md3-loading-indicator-sm text-primary shrink-0" />
+      <M3eLoading size="xs" className="text-primary shrink-0" />
       <div className="flex flex-col min-w-0">
         <span className="text-[13px] font-bold text-text">Backend is starting up</span>
         <span className="text-[11px] text-text-muted">This can take up to a minute. We'll reconnect automatically.</span>
@@ -119,14 +125,33 @@ export default function App() {
 
   const LoadingState = () => (
     <div className="flex flex-col items-center justify-center flex-1 h-full gap-4 text-text-muted">
-      <div className="md3-loading-indicator md3-loading-indicator-md text-primary" />
+      <M3eLoading size="md" className="text-primary" />
       <span className="text-xs font-bold tracking-widest uppercase">Loading</span>
     </div>
   );
 
   return (
     <>
-      <Header meetingId={meetingId} isEnded={isEnded} elapsedTime={elapsedTime} triggerAction={triggerAction} isEnding={isEnding} poweredBy={poweredBy} />
+      <Header
+        meetingId={meetingId}
+        isEnded={isEnded}
+        elapsedTime={elapsedTime}
+        triggerAction={triggerAction}
+        isEnding={isEnding}
+        poweredBy={poweredBy}
+        availableUpdate={availableUpdate}
+        onOpenUpdate={() => setUpdateDialogOpen(true)}
+      />
+      <UpdatePrompt
+        update={availableUpdate}
+        appVersion={appVersion}
+        isFxBrowser={isFxBrowser}
+        isInMeeting={Boolean(meetingId && !isEnded)}
+        onDownload={downloadUpdate}
+        onDismiss={dismissUpdate}
+        dialogOpen={updateDialogOpen}
+        setDialogOpen={setUpdateDialogOpen}
+      />
       {backendStarting && ColdStartBanner()}
       {authState === "loading" ? (
         <main className="flex-1 flex flex-col min-h-0">{LoadingState()}</main>
@@ -164,6 +189,7 @@ export default function App() {
               <LiveTranscript
                 transcriptLines={transcriptLines}
                 onClear={clearTranscript}
+                meetingTitle={meetingTitle}
                 ccUnavailable={ccUnavailable}
                 tabAudioActive={tabAudioActive}
                 tabAudioPending={tabAudioPending}
@@ -174,6 +200,21 @@ export default function App() {
         </main>
       )}
       <Footer meetingId={meetingId} isEnded={isEnded} poweredBy={poweredBy} />
+      <div className="mx-3 mb-2 px-3 py-1 flex items-center justify-between text-[10px] text-text-muted shrink-0">
+        <span className="font-mono">{appVersion ? `v${appVersion} · ` : ""}Alt+M toggle</span>
+        <M3eButton
+          variant="text"
+          size="extra-small"
+          disabled={checkingUpdate}
+          onClick={() => checkForUpdates(true, () => setUpdateDialogOpen(true))}
+        >
+          {checkingUpdate
+            ? "Checking..."
+            : availableUpdate
+              ? `Update v${availableUpdate.version}`
+              : updateStatusText || "Check updates"}
+        </M3eButton>
+      </div>
     </>
   );
 }

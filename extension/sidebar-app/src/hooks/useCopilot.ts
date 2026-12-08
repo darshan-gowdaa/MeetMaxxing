@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from "react";
-import type { TranscriptChunk, CopilotUpdate } from "../types";
+import type { TranscriptChunk, CopilotUpdate, ReleaseUpdateInfo } from "../types";
 import { getBaseUrlBackend } from "../config";
 
 declare const chrome: any;
@@ -91,6 +91,11 @@ export function useCopilot() {
   const [ccUnavailable, setCcUnavailable] = useState<boolean>(false);
   const [tabAudioActive, setTabAudioActive] = useState<boolean>(false);
   const [tabAudioPending, setTabAudioPending] = useState<boolean>(false);
+  const [appVersion, setAppVersion] = useState<string>("");
+  const [isFxBrowser, setIsFxBrowser] = useState<boolean>(false);
+  const [availableUpdate, setAvailableUpdate] = useState<ReleaseUpdateInfo | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState<boolean>(false);
+  const [updateStatusText, setUpdateStatusText] = useState<string>("");
   const lastCopilotStateJsonRef = useRef<string>("");
   const meetingIdRef = useRef<string>("");
   meetingIdRef.current = meetingId;
@@ -213,7 +218,7 @@ export function useCopilot() {
   };
 
   useEffect(() => {
-    storageGet(["transcript", "copilot_state", "currentMeetingId", "currentMeetingTitle", "meetingTitle", "poweredBy", "meetingStartTime", "authToken", "authState", "backendStarting", "mm_consent_granted", "meetingDetected", "ccUnavailable", "tabAudioActive", "tabAudioPending"], (res: any) => {
+    storageGet(["transcript", "copilot_state", "currentMeetingId", "currentMeetingTitle", "meetingTitle", "poweredBy", "meetingStartTime", "authToken", "authState", "backendStarting", "mm_consent_granted", "meetingDetected", "ccUnavailable", "tabAudioActive", "tabAudioPending", "availableUpdate"], (res: any) => {
       if (res.authToken) setAuthToken(res.authToken);
       if (res.currentMeetingId) setMeetingId(res.currentMeetingId);
       if (res.meetingTitle || res.currentMeetingTitle) setMeetingTitle(res.meetingTitle || res.currentMeetingTitle);
@@ -231,9 +236,16 @@ export function useCopilot() {
       if (res.ccUnavailable !== undefined) setCcUnavailable(Boolean(res.ccUnavailable));
       if (res.tabAudioActive !== undefined) setTabAudioActive(Boolean(res.tabAudioActive));
       if (res.tabAudioPending !== undefined) setTabAudioPending(Boolean(res.tabAudioPending));
+      if (res.availableUpdate) setAvailableUpdate(res.availableUpdate);
       if (!res.currentMeetingId) {
         sendRuntimeMessage({ type: "SYNC_MEETING_STATE" });
       }
+    });
+
+    sendRuntimeMessage({ type: "GET_APP_INFO" }, (info: any) => {
+      if (info?.version) setAppVersion(info.version);
+      if (typeof info?.isFx === "boolean") setIsFxBrowser(info.isFx);
+      if (info?.availableUpdate !== undefined) setAvailableUpdate(info.availableUpdate || null);
     });
 
     const messageListener = (msg: any) => {
@@ -266,6 +278,9 @@ export function useCopilot() {
         setMeetingDetected(false);
       } else if (msg.type === "MIC_ERROR") {
         setErrorMessage("Tab audio capture failed (Mic permission missing or blocked). Please allow it in Chrome Settings.");
+      } else if (msg.type === "UPDATE_STATE_CHANGED") {
+        if (msg.version) setAppVersion(msg.version);
+        setAvailableUpdate(msg.availableUpdate || null);
       }
     };
 
@@ -291,6 +306,7 @@ export function useCopilot() {
         if (changes.ccUnavailable !== undefined) setCcUnavailable(Boolean(changes.ccUnavailable.newValue));
         if (changes.tabAudioActive !== undefined) setTabAudioActive(Boolean(changes.tabAudioActive.newValue));
         if (changes.tabAudioPending !== undefined) setTabAudioPending(Boolean(changes.tabAudioPending.newValue));
+        if (changes.availableUpdate !== undefined) setAvailableUpdate(changes.availableUpdate.newValue || null);
       }
     };
 
@@ -302,7 +318,7 @@ export function useCopilot() {
     // Fallback: Poll storage while visible because Chrome can throttle onChanged/onMessage in web-accessible iframes
     const syncFromStorage = () => {
       if (!isExtAlive()) return false;
-      return storageGet(["transcript", "copilot_state", "currentMeetingId", "meetingTitle", "authToken", "authState", "backendStarting", "poweredBy", "mm_consent_granted", "meetingDetected", "ccUnavailable", "tabAudioActive", "tabAudioPending"], (res: any) => {
+      return storageGet(["transcript", "copilot_state", "currentMeetingId", "meetingTitle", "authToken", "authState", "backendStarting", "poweredBy", "mm_consent_granted", "meetingDetected", "ccUnavailable", "tabAudioActive", "tabAudioPending", "availableUpdate"], (res: any) => {
         if (res.transcript && Array.isArray(res.transcript)) {
           setTranscriptLines(prev => {
             if (prev.length === res.transcript.length) {
@@ -357,6 +373,7 @@ export function useCopilot() {
         if (res.ccUnavailable !== undefined) setCcUnavailable(Boolean(res.ccUnavailable));
         if (res.tabAudioActive !== undefined) setTabAudioActive(Boolean(res.tabAudioActive));
         if (res.tabAudioPending !== undefined) setTabAudioPending(Boolean(res.tabAudioPending));
+        if (res.availableUpdate !== undefined) setAvailableUpdate(res.availableUpdate || null);
       });
     };
 
@@ -524,6 +541,44 @@ export function useCopilot() {
     setMeetingTitle("");
   };
 
+  const checkForUpdates = (force = true, onFound?: () => void) => {
+    if (checkingUpdate) return;
+    setCheckingUpdate(true);
+    setUpdateStatusText("");
+    sendRuntimeMessage({ type: "CHECK_FOR_UPDATES", force }, (res: any) => {
+      setCheckingUpdate(false);
+      if (res?.version) setAppVersion(res.version);
+      if (res?.availableUpdate) {
+        setAvailableUpdate(res.availableUpdate);
+        onFound?.();
+      } else if (res?.upToDate) {
+        setAvailableUpdate(null);
+        setUpdateStatusText("Up to date");
+        setTimeout(() => setUpdateStatusText(""), 4000);
+      } else if (res?.error) {
+        setUpdateStatusText("Check failed");
+        setTimeout(() => setUpdateStatusText(""), 4000);
+      }
+    });
+  };
+
+  const dismissUpdate = (mode: "snooze" | "ignore", version?: string) => {
+    const targetVer = version || availableUpdate?.version;
+    setAvailableUpdate(null);
+    sendRuntimeMessage({ type: "DISMISS_UPDATE", mode, version: targetVer });
+  };
+
+  const downloadUpdate = (url: string) => {
+    if (!url) return;
+    if (isExtAlive() && ext?.runtime?.sendMessage) {
+      sendRuntimeMessage({ type: "OPEN_TAB", url }, (res: any) => {
+        if (!res?.success) window.open(url, "_blank", "noopener,noreferrer");
+      });
+    } else {
+      window.open(url, "_blank", "noopener,noreferrer");
+    }
+  };
+
   return {
     authToken,
     authState,
@@ -545,11 +600,19 @@ export function useCopilot() {
     ccUnavailable,
     tabAudioActive,
     tabAudioPending,
+    appVersion,
+    isFxBrowser,
+    availableUpdate,
+    checkingUpdate,
+    updateStatusText,
     grantConsent,
     toggleTabAudio,
     triggerAction,
     clearTranscript,
     clearError,
     resetMeeting,
+    checkForUpdates,
+    dismissUpdate,
+    downloadUpdate,
   };
 }

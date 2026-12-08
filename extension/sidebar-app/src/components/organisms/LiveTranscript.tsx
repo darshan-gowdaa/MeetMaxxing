@@ -6,6 +6,7 @@ import { TranscriptLine } from "../molecules/TranscriptLine";
 export function LiveTranscript({
   transcriptLines,
   onClear,
+  meetingTitle,
   ccUnavailable,
   tabAudioActive,
   tabAudioPending,
@@ -13,6 +14,7 @@ export function LiveTranscript({
 }: {
   transcriptLines: TranscriptChunk[];
   onClear: () => void;
+  meetingTitle?: string;
   ccUnavailable?: boolean;
   tabAudioActive?: boolean;
   tabAudioPending?: boolean;
@@ -22,6 +24,22 @@ export function LiveTranscript({
   const [copiedAll, setCopiedAll] = useState(false);
   const [autoScroll, setAutoScroll] = useState(true);
   const feedRef = useRef<HTMLDivElement>(null);
+
+  const exportMarkdown = () => {
+    if (!filtered.length) return;
+    const header = `# ${meetingTitle || "MeetMaxxing Transcript"}\n\n`;
+    const body = filtered.map((l) => `- **${l.speaker}**: ${l.text}`).join("\n");
+    const blob = new Blob([header + body + "\n"], { type: "text/markdown;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    const slug = (meetingTitle || "transcript").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+    a.href = url;
+    a.download = `${slug || "transcript"}.md`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  };
 
   const filtered = transcriptLines.filter((l) =>
     !searchQuery.trim() ||
@@ -77,6 +95,14 @@ export function LiveTranscript({
               <i className={tabAudioActive ? "ri-headphone-fill text-[12px]" : "ri-headphone-line text-[12px]"} />
             </button>
           )}
+          <button
+            onClick={exportMarkdown}
+            disabled={filtered.length === 0}
+            title="Export Transcript (.md)"
+            className="w-6 h-6 flex items-center justify-center rounded-full hover:bg-surface-container-highest text-text-muted hover:text-text disabled:opacity-35 active:opacity-80 transition-all"
+          >
+            <i className="ri-download-2-line text-[12px]" />
+          </button>
           <button
             onClick={() => copyToClipboard(filtered.map((l) => `[${l.speaker}]: ${l.text}`).join("\n"), () => { setCopiedAll(true); setTimeout(() => setCopiedAll(false), 2000); })}
             title="Copy Transcript"

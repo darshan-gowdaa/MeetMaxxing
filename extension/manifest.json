@@ -20,9 +20,18 @@
   "host_permissions": [
     "https://meet.google.com/*",
     "https://meetmaxxing-api.onrender.com/*",
+    "https://api.github.com/repos/darshan-gowdaa/MeetMaxxing/*",
     "http://localhost:8000/*",
     "http://127.0.0.1:8000/*"
   ],
+  "commands": {
+    "toggle-panel": {
+      "suggested_key": {
+        "default": "Alt+M"
+      },
+      "description": "Toggle MeetMaxxing Side Panel"
+    }
+  },
   "background": {
     "service_worker": "background.js"
   },

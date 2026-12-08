@@ -1,7 +1,9 @@
 import { RiAlertLine as ShieldAlert } from "@remixicon/react";
+import { M3eBadge } from "@m3e/react/badge";
+import { M3eLoading } from "../atoms/M3eLoading";
 import { getWebUrl } from "../../config";
 
-export function Header({ meetingId, isEnded, elapsedTime, triggerAction, isEnding, poweredBy }: any) {
+export function Header({ meetingId, isEnded, elapsedTime, triggerAction, isEnding, poweredBy, availableUpdate, onOpenUpdate }: any) {
   const isByok = (poweredBy || "").toLowerCase().startsWith("byok");
   const displayEngine = isByok
     ? poweredBy.replace(/^byok:\s*/i, "")
@@ -41,7 +43,7 @@ export function Header({ meetingId, isEnded, elapsedTime, triggerAction, isEndin
           >
             {isEnding ? (
               <span className="inline-flex items-center gap-1.5">
-                <div className="md3-loading-indicator md3-loading-indicator-sm text-on-risk-container" />
+                <M3eLoading size="xs" className="text-on-risk-container" />
                 <span>Stopping...</span>
               </span>
             ) : (
@@ -49,6 +51,17 @@ export function Header({ meetingId, isEnded, elapsedTime, triggerAction, isEndin
                 <i className="ri-stop-mini-fill text-xs" /> Stop
               </>
             )}
+          </button>
+        )}
+        {availableUpdate && (
+          <button
+            type="button"
+            onClick={onOpenUpdate}
+            title={`Update available: v${availableUpdate.version}`}
+            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9.5px] font-bold bg-primary-container text-on-primary-container border border-primary/30 hover:brightness-110 transition-all shrink-0"
+          >
+            <M3eBadge size="small" style={{ ["--m3e-badge-container-color" as string]: "var(--primary)" }} />
+            <span>v{availableUpdate.version}</span>
           </button>
         )}
       </div>

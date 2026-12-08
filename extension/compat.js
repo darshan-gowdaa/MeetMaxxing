@@ -133,6 +133,24 @@ var ext = globalThis.ext || (() => {
     });
   };
 
+  // Toolbar badge helper — chrome.action (MV3) or browserAction (MV2)
+  const setBadge = (text, bgColor, textColor) => {
+    try {
+      const actionApi = isFx ? api.browserAction : (api.action || api.browserAction);
+      if (!actionApi?.setBadgeText) return;
+      const p1 = actionApi.setBadgeText({ text: String(text || "") });
+      if (p1 && typeof p1.catch === "function") p1.catch(() => {});
+      if (bgColor && actionApi.setBadgeBackgroundColor) {
+        const p2 = actionApi.setBadgeBackgroundColor({ color: bgColor });
+        if (p2 && typeof p2.catch === "function") p2.catch(() => {});
+      }
+      if (textColor && actionApi.setBadgeTextColor) {
+        const p3 = actionApi.setBadgeTextColor({ color: textColor });
+        if (p3 && typeof p3.catch === "function") p3.catch(() => {});
+      }
+    } catch (e) {}
+  };
+
   return {
     isFx,
     api,
@@ -141,6 +159,8 @@ var ext = globalThis.ext || (() => {
     broadcast,
     setRefreshAlarm,
     onActionClicked,
+    setBadge,
+    commandsOnCommand: api.commands?.onCommand || null,
     runtime: api.runtime,
     tabs: Object.assign({}, api.tabs, { query: queryTabs, create: createTab, update: updateTab }),
     storageOnChanged: api.storage.onChanged,

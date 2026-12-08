@@ -46,6 +46,19 @@ let tabAudioActive = false;
 let authState = "loading";
 let activeAuthToken = "";
 let activeRefreshToken = "";
+let activeAuthSub = "";
+
+const GITHUB_RELEASE_API = "https://api.github.com/repos/darshan-gowdaa/MeetMaxxing/releases/latest";
+const GITHUB_RELEASES_WEB = "https://github.com/darshan-gowdaa/MeetMaxxing/releases/latest";
+const UPDATE_ALARM_NAME = "checkUpdates";
+const UPDATE_CHECK_INTERVAL_MIN = 720; // 12h
+const UPDATE_THROTTLE_MS = 6 * 60 * 60 * 1000;
+const UPDATE_SNOOZE_MS = 24 * 60 * 60 * 1000;
+let updateCheckInFlight = null;
+
+function isUuid(val) {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(val || "").trim());
+}
 
 let refreshInFlight = null;          // single-flight lock (Promise|null)
 let lastRefreshAttempt = 0;          // ms timestamp, rate-limits refresh HTTP calls
@@ -71,16 +84,25 @@ function base64UrlDecode(str) {
   return new TextDecoder().decode(bytes);
 }
 
-function parseJwtExp(token) {
-  if (!token) return NaN;
+function parseJwtPayload(token) {
+  if (!token) return null;
   try {
     const payload = token.split(".")[1];
-    if (!payload) return NaN;
-    const json = JSON.parse(base64UrlDecode(payload));
-    return typeof json.exp === "number" ? json.exp * 1000 : NaN;
+    if (!payload) return null;
+    return JSON.parse(base64UrlDecode(payload));
   } catch (e) {
-    return NaN;
+    return null;
   }
+}
+
+function parseJwtExp(token) {
+  const json = parseJwtPayload(token);
+  return typeof json?.exp === "number" ? json.exp * 1000 : NaN;
+}
+
+function parseJwtSub(token) {
+  const json = parseJwtPayload(token);
+  return typeof json?.sub === "string" ? json.sub : "";
 }
 
 function isTokenExpired(token) {
@@ -424,6 +446,7 @@ function setupKeepaliveAlarm() {
   };
   ensureAlarm("meetingKeepalive", { periodInMinutes: 13 });
   ensureAlarm("syncMeetings", { periodInMinutes: 1 });
+  ensureAlarm(UPDATE_ALARM_NAME, { periodInMinutes: UPDATE_CHECK_INTERVAL_MIN });
   ext.api.alarms.onAlarm.addListener(async (a) => {
     if (a.name === "meetingKeepalive") {
       await ensureRehydrated();
@@ -440,8 +463,166 @@ function setupKeepaliveAlarm() {
       if (activeMeetingId && (!ws || ws.readyState === WebSocket.CLOSED)) {
         connectWebSocket(activeMeetingId);
       }
+    } else if (a.name === UPDATE_ALARM_NAME) {
+      await checkForExtensionUpdates(false);
     }
   });
+}
+
+// ─── GitHub Release Update Checker ──────────────────────────────────────────
+function compareSemver(a, b) {
+  const parse = (v) => {
+    const cleaned = String(v || "").trim().replace(/^v/i, "");
+    const [core, pre = ""] = cleaned.split("-", 2);
+    const nums = core.split(".").map((n) => parseInt(n, 10) || 0);
+    return { nums, pre };
+  };
+  const pa = parse(a);
+  const pb = parse(b);
+  const len = Math.max(pa.nums.length, pb.nums.length, 3);
+  for (let i = 0; i < len; i++) {
+    const da = pa.nums[i] || 0;
+    const db = pb.nums[i] || 0;
+    if (da > db) return 1;
+    if (da < db) return -1;
+  }
+  if (!pa.pre && pb.pre) return 1;
+  if (pa.pre && !pb.pre) return -1;
+  if (pa.pre === pb.pre) return 0;
+  return pa.pre > pb.pre ? 1 : -1;
+}
+
+function pickReleaseAssetUrl(releaseData) {
+  const assets = Array.isArray(releaseData?.assets) ? releaseData.assets : [];
+  const preferredRe = ext.isFx ? /firefox.*\.zip$/i : /chrome.*\.zip$/i;
+  const preferred = assets.find((a) => preferredRe.test(a?.name || "") && a?.browser_download_url);
+  if (preferred) return preferred.browser_download_url;
+  const anyZip = assets.find((a) => /\.zip$/i.test(a?.name || "") && a?.browser_download_url);
+  if (anyZip) return anyZip.browser_download_url;
+  return releaseData?.html_url || GITHUB_RELEASES_WEB;
+}
+
+async function syncExtensionBadge() {
+  if (!ext.setBadge) return;
+  try {
+    const st = await ext.storage.get(["availableUpdate", "ignoredVersion", "updateSnoozeUntil"]);
+    const upd = st?.availableUpdate;
+    const now = Date.now();
+    const updateActive = Boolean(
+      upd?.version &&
+      upd.version !== st.ignoredVersion &&
+      (!st.updateSnoozeUntil || now >= st.updateSnoozeUntil)
+    );
+    if (updateActive) {
+      ext.setBadge("NEW", "#0842a0", "#d6e3ff");
+    } else if (activeMeetingId) {
+      ext.setBadge("LIVE", "#0d3f23", "#89f5a8");
+    } else {
+      ext.setBadge("", "#0842a0", "#ffffff");
+    }
+  } catch (e) {}
+}
+
+function buildUpdatePayload(releaseData, currentVersion) {
+  const rawTag = String(releaseData?.tag_name || "").trim();
+  const version = rawTag.replace(/^v/i, "");
+  return {
+    version,
+    tagName: rawTag || `v${version}`,
+    name: releaseData?.name || rawTag || `v${version}`,
+    body: releaseData?.body || "",
+    publishedAt: releaseData?.published_at || "",
+    releaseUrl: releaseData?.html_url || GITHUB_RELEASES_WEB,
+    downloadUrl: pickReleaseAssetUrl(releaseData),
+    currentVersion,
+  };
+}
+
+async function checkForExtensionUpdates(force = false) {
+  if (updateCheckInFlight && !force) return updateCheckInFlight;
+  const run = (async () => {
+    const currentVersion = ext.runtime?.getManifest?.()?.version || "0.0.0";
+    try {
+      const stored = await ext.storage.get([
+        "updateEtag",
+        "lastUpdateCheckAt",
+        "ignoredVersion",
+        "updateSnoozeUntil",
+        "availableUpdate",
+        "latestReleaseInfo",
+      ]);
+
+      // Clear stale update/ignore state automatically once the extension is updated
+      if (stored.availableUpdate?.version && compareSemver(stored.availableUpdate.version, currentVersion) <= 0) {
+        await ext.storage.remove(["availableUpdate", "updateSnoozeUntil"]);
+        stored.availableUpdate = null;
+        stored.updateSnoozeUntil = 0;
+      }
+      if (stored.ignoredVersion && compareSemver(stored.ignoredVersion, currentVersion) <= 0) {
+        await ext.storage.remove(["ignoredVersion"]);
+        stored.ignoredVersion = "";
+      }
+
+      const now = Date.now();
+      if (!force && stored.lastUpdateCheckAt && (now - stored.lastUpdateCheckAt) < UPDATE_THROTTLE_MS) {
+        await syncExtensionBadge();
+        return { ok: true, cached: true, version: currentVersion, availableUpdate: stored.availableUpdate || null };
+      }
+
+      const headers = { Accept: "application/vnd.github+json" };
+      if (!force && stored.updateEtag) {
+        headers["If-None-Match"] = stored.updateEtag;
+      }
+
+      const res = await fetch(GITHUB_RELEASE_API, { headers, cache: "no-store" });
+      let releaseInfo = stored.latestReleaseInfo || null;
+
+      if (res.status === 304) {
+        await ext.storage.set({ lastUpdateCheckAt: now });
+      } else if (res.ok) {
+        const etag = res.headers?.get?.("ETag") || "";
+        const json = await res.json();
+        releaseInfo = buildUpdatePayload(json, currentVersion);
+        await ext.storage.set({
+          updateEtag: etag,
+          lastUpdateCheckAt: now,
+          latestReleaseInfo: releaseInfo,
+        });
+      } else {
+        return { ok: false, version: currentVersion, error: `GitHub API returned ${res.status}` };
+      }
+
+      if (!releaseInfo?.version || compareSemver(releaseInfo.version, currentVersion) <= 0) {
+        await ext.storage.remove(["availableUpdate"]);
+        await syncExtensionBadge();
+        ext.broadcast({ type: "UPDATE_STATE_CHANGED", availableUpdate: null, version: currentVersion });
+        return { ok: true, upToDate: true, version: currentVersion, availableUpdate: null };
+      }
+
+      const isIgnored = stored.ignoredVersion === releaseInfo.version;
+      const isSnoozed = Boolean(stored.updateSnoozeUntil && now < stored.updateSnoozeUntil);
+      if (force || (!isIgnored && !isSnoozed)) {
+        const nextUpdate = { ...releaseInfo, currentVersion };
+        if (force) await ext.storage.remove(["updateSnoozeUntil"]);
+        await ext.storage.set({ availableUpdate: nextUpdate });
+        await syncExtensionBadge();
+        ext.broadcast({ type: "UPDATE_STATE_CHANGED", availableUpdate: nextUpdate, version: currentVersion });
+        return { ok: true, upToDate: false, version: currentVersion, availableUpdate: nextUpdate };
+      }
+
+      await ext.storage.remove(["availableUpdate"]);
+      await syncExtensionBadge();
+      return { ok: true, suppressed: true, latestVersion: releaseInfo.version, version: currentVersion, availableUpdate: null };
+    } catch (err) {
+      return { ok: false, version: currentVersion, error: String(err?.message || err) };
+    }
+  })();
+
+  if (!force) {
+    updateCheckInFlight = run.finally(() => { updateCheckInFlight = null; });
+    return updateCheckInFlight;
+  }
+  return run;
 }
 
 // ─── Meeting lifecycle ───────────────────────────────────────────────────────
@@ -460,6 +641,7 @@ async function handleMeetingEnd(explicitTitle) {
   if (transcriptFlushTimer) { clearTimeout(transcriptFlushTimer); transcriptFlushTimer = null; }
   await ext.storage.remove(STORAGE_CLEAR_KEYS);
   await clearMeetCodeMapEntry(codeToClear, meetingIdToEnd);
+  await syncExtensionBadge();
   ext.broadcast({ type: "MEETING_ENDED", meetingId: meetingIdToEnd });
   if (meetingIdToEnd) {
     await queueAndEndBackendMeeting(meetingIdToEnd, {
@@ -585,6 +767,7 @@ async function rehydrateState() {
   const auth = await ext.storage.get(["authToken", "authRefreshToken"]);
   activeAuthToken = auth.authToken || "";
   activeRefreshToken = auth.authRefreshToken || "";
+  activeAuthSub = parseJwtSub(activeAuthToken);
 
   if (!activeAuthToken && !activeRefreshToken) {
     await setAuthState("anonymous");
@@ -618,7 +801,24 @@ async function rehydrateState() {
       tabs.find((t) => t.id === meet.activeMeetTabId && isMeetRoomUrl(t.url)) ||
       tabs.find((t) => isMeetRoomUrl(t.url)) ||
       null;
-    if (!matchingTab) {
+    let tabSaysEnded = false;
+    if (matchingTab?.id) {
+      const tabState = await ext.sendTabMessage(matchingTab.id, { type: "GET_MEET_STATE" });
+      if (tabState && tabState.inCall === false) {
+        let otherLive = null;
+        for (const t of tabs) {
+          if (!t.id || t.id === matchingTab.id || !isMeetRoomUrl(t.url)) continue;
+          const altState = await ext.sendTabMessage(t.id, { type: "GET_MEET_STATE" });
+          if (altState?.inCall) { otherLive = t; break; }
+        }
+        if (otherLive) {
+          matchingTab.id = otherLive.id;
+        } else {
+          tabSaysEnded = true;
+        }
+      }
+    }
+    if (!matchingTab || tabSaysEnded) {
       const staleId = meet.currentMeetingId;
       const staleCode = activeMeetCode;
       const staleMaxP = activeMeetingMaxParticipants;
@@ -643,6 +843,7 @@ async function rehydrateState() {
     activeMeetTabId = null;
     activeMeetCode = "";
   }
+  await syncExtensionBadge();
   flushPendingEnds();
 }
 
@@ -681,11 +882,12 @@ async function injectMeetScripts(tabId) {
   return false;
 }
 
-if (ext.runtime.onStartup) ext.runtime.onStartup.addListener(() => { rehydratePromise = rehydrateState(); wakeServer(); });
+if (ext.runtime.onStartup) ext.runtime.onStartup.addListener(() => { rehydratePromise = rehydrateState(); wakeServer(); checkForExtensionUpdates(false); });
 if (ext.runtime.onInstalled) {
   ext.runtime.onInstalled.addListener((details) => {
     rehydratePromise = rehydrateState();
     wakeServer();
+    checkForExtensionUpdates(false);
     if (details?.reason === "install" || details?.reason === "update") {
       ext.tabs.query({ url: "https://meet.google.com/*" }).then((tabs) => {
         for (const t of tabs || []) {
@@ -696,17 +898,82 @@ if (ext.runtime.onInstalled) {
   });
 }
 
-ext.storageOnChanged.addListener((changes, area) => {
+async function resyncProvisionalMeetingAfterLogin() {
+  await ensureRehydrated();
+  if (!activeAuthToken || isTokenExpired(activeAuthToken)) return;
+  if (!activeMeetingId || isUuid(activeMeetingId)) return;
+  const code = activeMeetCode || activeMeetingId;
+  try {
+    const title = code ? `Meet - ${code}` : "Meet - Live Session";
+    const r = await authFetch(`${BASE}/ingest/start`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ title, attendees: [], meet_code: code, google_meet_link: code }),
+    });
+    if (r && r.ok) {
+      const data = await r.json();
+      if (data?.meeting_id && activeMeetingId && !isUuid(activeMeetingId)) {
+        const canonicalId = data.meeting_id;
+        activeMeetingId = canonicalId;
+        await ext.storage.set({ currentMeetingId: canonicalId });
+        if (activeMeetTabId) ext.sendTabMessage(activeMeetTabId, { type: "UPDATE_MEETING_ID", meetingId: canonicalId });
+        connectWebSocket(canonicalId);
+        ext.broadcast({ type: "MEETING_STARTED", meetingId: canonicalId, title, reused: true });
+        await syncExtensionBadge();
+      }
+    }
+  } catch (e) {}
+}
+
+ext.storageOnChanged.addListener(async (changes, area) => {
   if (area !== "local") return;
   if (changes.authToken) {
-    activeAuthToken = changes.authToken.newValue || "";
-    // New token arrived from auth-capture → mark authenticated if valid.
-    if (activeAuthToken && !isTokenExpired(activeAuthToken)) setAuthState("authenticated");
+    const nextToken = changes.authToken.newValue || "";
+    const prevSub = activeAuthSub;
+    const nextSub = parseJwtSub(nextToken);
+    activeAuthToken = nextToken;
+    activeAuthSub = nextSub;
+
+    // Account switched: reset cached meeting IDs / pending ends so old-account IDs never bleed across logins
+    if (prevSub && nextSub && prevSub !== nextSub) {
+      if (ws) { try { ws.close(); } catch (e) {} ws = null; }
+      activeMeetingId = null;
+      activeMeetTabId = null;
+      activeMeetCode = "";
+      cachedTranscript = [];
+      stopTabAudioCapture();
+      await ext.storage.remove([...STORAGE_CLEAR_KEYS, "meetCodeMap", "pendingEndMeetings"]);
+      ext.broadcast({ type: "MEETING_ENDED" });
+      await syncExtensionBadge();
+    }
+
+    if (activeAuthToken && !isTokenExpired(activeAuthToken)) {
+      await setAuthState("authenticated");
+      await resyncProvisionalMeetingAfterLogin();
+    }
   }
   if (changes.authRefreshToken) {
     activeRefreshToken = changes.authRefreshToken.newValue || "";
   }
 });
+
+if (ext.commandsOnCommand) {
+  ext.commandsOnCommand.addListener(async (command) => {
+    if (command !== "toggle-panel") return;
+    const tabs = await ext.tabs.query({ active: true, currentWindow: true });
+    let target = tabs?.[0];
+    if (!target?.id || !target.url?.includes("meet.google.com")) {
+      const meetTabs = await ext.tabs.query({ url: "*://meet.google.com/*" });
+      target = (meetTabs || []).find((t) => isMeetRoomUrl(t.url)) || meetTabs?.[0];
+    }
+    if (target?.id) {
+      const res = await ext.sendTabMessage(target.id, { type: "TOGGLE_PANEL" });
+      if (!res && await injectMeetScripts(target.id)) {
+        await ext.sendTabMessage(target.id, { type: "TOGGLE_PANEL_OPEN" });
+      }
+    }
+  });
+}
 
 ext.onActionClicked(async (tab) => {
   wakeServer();
@@ -945,7 +1212,7 @@ ext.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         activeMeetingId &&
         meetCode &&
         activeMeetCode === meetCode &&
-        activeMeetingId !== meetCode
+        isUuid(activeMeetingId)
       );
       const provisionalId = sameOngoingCall
         ? activeMeetingId
@@ -992,6 +1259,7 @@ ext.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         }
         if (tabId) ext.sendTabMessage(tabId, { type: "UPDATE_MEETING_ID", meetingId: canonicalId });
         connectWebSocket(canonicalId);
+        await syncExtensionBadge();
         ext.broadcast({ type: "MEETING_STARTED", meetingId: canonicalId, title, startTime, reused: true });
         sendResponse({ success: true, meetingId: canonicalId });
       };
@@ -1007,8 +1275,7 @@ ext.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         })
         .then((data) => finalizeStart(data?.meeting_id || provisionalId))
         .catch(() => {
-          const cached = meetCode ? meetCodeMap[meetCode] : null;
-          const fallback = cached?.id && (now - cached.timestamp < 43200000) ? cached.id : provisionalId;
+          const fallback = sameOngoingCall ? activeMeetingId : provisionalId;
           finalizeStart(fallback);
         });
     });
@@ -1030,7 +1297,8 @@ ext.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         "127.0.0.1",
         "meetmaxxing.vercel.app",
         "meet.google.com",
-      ].some((h) => parsed.hostname === h || parsed.hostname.endsWith("." + h));
+      ].some((h) => parsed.hostname === h || parsed.hostname.endsWith("." + h))
+        || (parsed.hostname === "github.com" && parsed.pathname.startsWith("/darshan-gowdaa/MeetMaxxing"));
       if (isAllowedProtocol && isAllowedHost) {
         ext.tabs.create({ url: msg.url });
         sendResponse({ success: true });
@@ -1125,6 +1393,20 @@ ext.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             ext.sendTabMessage(t.id, { type: "REQUEST_END_MEETING" });
           }
         }
+      } else {
+        // Automatic tab leave: keep session alive if another Meet tab is still actively in this same call
+        const meetTabs = await ext.tabs.query({ url: "*://meet.google.com/*" });
+        for (const t of meetTabs || []) {
+          if (!t.id || t.id === sender?.tab?.id || !isMeetRoomUrl(t.url)) continue;
+          if (codeToClear && !t.url?.includes(codeToClear)) continue;
+          const altState = await ext.sendTabMessage(t.id, { type: "GET_MEET_STATE" });
+          if (altState?.inCall) {
+            activeMeetTabId = t.id;
+            await ext.storage.set({ activeMeetTabId });
+            sendResponse({ success: true, transferred: true });
+            return;
+          }
+        }
       }
 
       activeMeetingId = null;
@@ -1137,6 +1419,7 @@ ext.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       if (transcriptFlushTimer) { clearTimeout(transcriptFlushTimer); transcriptFlushTimer = null; }
       await ext.storage.remove(STORAGE_CLEAR_KEYS);
       await clearMeetCodeMapEntry(codeToClear, meetingIdToEnd);
+      await syncExtensionBadge();
       ext.broadcast({ type: "MEETING_ENDED", meetingId: meetingIdToEnd });
 
       if (meetingIdToEnd) {
@@ -1306,6 +1589,42 @@ ext.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 
   if (msg.type === "GET_CONFIG") { sendResponse(MEETMAXXING_CONFIG); return false; }
+
+  if (msg.type === "GET_APP_INFO") {
+    ext.storage.get(["availableUpdate", "ignoredVersion", "updateSnoozeUntil", "lastUpdateCheckAt"]).then((st) => {
+      sendResponse({
+        version: ext.runtime?.getManifest?.()?.version || "",
+        isFx: ext.isFx,
+        availableUpdate: st?.availableUpdate || null,
+        ignoredVersion: st?.ignoredVersion || "",
+        updateSnoozeUntil: st?.updateSnoozeUntil || 0,
+        lastUpdateCheckAt: st?.lastUpdateCheckAt || 0,
+      });
+    });
+    return true;
+  }
+
+  if (msg.type === "CHECK_FOR_UPDATES") {
+    checkForExtensionUpdates(Boolean(msg.force)).then((res) => sendResponse(res));
+    return true;
+  }
+
+  if (msg.type === "DISMISS_UPDATE") {
+    (async () => {
+      if (msg.mode === "ignore" && msg.version) {
+        await ext.storage.set({ ignoredVersion: msg.version });
+        await ext.storage.remove(["availableUpdate", "updateSnoozeUntil"]);
+      } else {
+        await ext.storage.set({ updateSnoozeUntil: Date.now() + UPDATE_SNOOZE_MS });
+        await ext.storage.remove(["availableUpdate"]);
+      }
+      await syncExtensionBadge();
+      const ver = ext.runtime?.getManifest?.()?.version || "";
+      ext.broadcast({ type: "UPDATE_STATE_CHANGED", availableUpdate: null, version: ver });
+      sendResponse({ ok: true });
+    })();
+    return true;
+  }
 
   if (msg.type === "MEETING_STARTED") {
     activeMeetingId = msg.meetingId;

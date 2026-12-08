@@ -1,5 +1,6 @@
 import { useState, useRef, useEffect, useCallback } from "react";
 import { getWebUrl, getBaseUrlBackend } from "../../config";
+import { M3eLoading } from "../atoms/M3eLoading";
 import { ChatBubble } from "../molecules/ChatBubble";
 
 // Browser API shim — extension runtime injects chrome or browser globally
@@ -351,7 +352,7 @@ export function ContextAgent({
               className="w-8 h-8 rounded-full flex items-center justify-center text-text-muted hover:text-text hover:bg-surface-container-highest transition-colors shrink-0 active:opacity-80"
               title="Upload Context Document"
             >
-              {uploading ? <div className="md3-loading-indicator md3-loading-indicator-sm text-text-muted !w-[16px] !h-[16px]" /> : <i className="ri-add-line text-[20px]" />}
+              {uploading ? <M3eLoading size="xs" className="text-text-muted" /> : <i className="ri-add-line text-[20px]" />}
             </button>
             <textarea
               ref={inputRef}
