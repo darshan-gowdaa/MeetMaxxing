@@ -11,6 +11,7 @@ var meetingId = null;
 var meetingStartTime = Date.now();
 var maxParticipants = 1;
 var isInCallSession = false;
+var userStoppedSession = false;
 var lastMeetCode = "";
 var consecutiveLeaveChecks = 0;
 var endCheckInterval = null;
@@ -49,29 +50,103 @@ function hasVisibleMaterialIcon(iconNames) {
 }
 
 function isOnMeetRoomUrl() {
-  return location.hostname.includes("meet.google.com")
-    && location.pathname.length > 4
-    && !/^\/(landing|home|new|about|_\w*)\b/i.test(location.pathname);
+  if (!location.hostname.includes("meet.google.com")) return false;
+  const path = (location.pathname || "/").trim();
+  if (/^\/(landing|home|new|about|whoops|calling|getstarted|signin|login|auth|_\w*)(\/|$)/i.test(path)) {
+    return false;
+  }
+  if (/^\/lookup\/[a-z0-9._-]+/i.test(path)) return true;
+  return /^\/(?:u\/\d+\/)?[a-z]{2,5}-[a-z]{3,5}-[a-z]{2,5}(?:\/|$)/i.test(path);
 }
 
 function getMeetCodeFromLocation() {
-  const match = location.pathname.match(/^\/([a-z0-9\-]+)/i);
+  const match = (location.pathname || "").match(/^\/(?:u\/\d+\/)?(?:lookup\/)?([a-z0-9\-]+)/i);
   return match ? match[1] : "";
+}
+
+function hasVisibleHangupButton() {
+  return Boolean(
+    queryVisible(
+      'button[aria-label*="leave" i], button[data-tooltip*="leave" i],' +
+      'button[aria-label*="end call" i], button[data-tooltip*="end call" i],' +
+      'button[aria-label*="hang up" i], button[data-tooltip*="hang up" i],' +
+      'button[jsname="CQyAgc"], button.ftVzxd'
+    ) || hasVisibleMaterialIcon(["call_end"])
+  );
+}
+
+function isPostCallScreen() {
+  if (hasVisibleHangupButton()) return false;
+  if (queryVisible('[data-is-leave-page="true"], [data-call-ended="true"]')) return true;
+  for (const b of document.querySelectorAll('button, a, div[role="button"]')) {
+    if (!isElementVisible(b)) continue;
+    const txt = (b.innerText || b.textContent || "").trim().toLowerCase();
+    const aria = (b.getAttribute("aria-label") || "").trim().toLowerCase();
+    if (
+      txt === "rejoin" ||
+      aria === "rejoin" ||
+      txt === "return to home screen" ||
+      aria.includes("return to home")
+    ) {
+      return true;
+    }
+  }
+  for (const h of document.querySelectorAll('h1, h2, h3, .roSPhc, div[role="heading"]')) {
+    if (!isElementVisible(h)) continue;
+    const txt = (h.textContent || "").trim().toLowerCase();
+    if (
+      txt.includes("you left the meeting") ||
+      txt.includes("you left the call") ||
+      txt.includes("you've left the call") ||
+      txt.includes("you've been removed from the meeting") ||
+      txt.includes("you are no longer in the meeting") ||
+      txt.includes("the meeting has ended") ||
+      txt.includes("the call ended") ||
+      txt.includes("everyone else has left") ||
+      txt.includes("returning to home screen")
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isLoginGateScreen() {
+  if (hasVisibleHangupButton()) return false;
+  if (queryVisible('div[data-is-prejoin="true"], div[jscontroller="H4pA6c"]')) return false;
+  let hasJoinUi = false;
+  let hasSignInUi = false;
+  for (const b of document.querySelectorAll('button, a, div[role="button"], h1, h2, [role="heading"]')) {
+    if (!isElementVisible(b)) continue;
+    const txt = (b.innerText || b.textContent || "").trim().toLowerCase();
+    if (
+      txt === "join now" ||
+      txt === "ask to join" ||
+      txt === "switch here" ||
+      txt.includes("ready to join")
+    ) {
+      hasJoinUi = true;
+      break;
+    }
+    if (
+      txt === "sign in" ||
+      txt.includes("sign in to") ||
+      txt.includes("use your google account") ||
+      txt.includes("join a meeting")
+    ) {
+      hasSignInUi = true;
+    }
+  }
+  return !hasJoinUi && hasSignInUi;
 }
 
 function isActuallyInCall() {
   if (!isOnMeetRoomUrl()) return false;
-  // Visible explicit leave screen means not in call
-  if (queryVisible('[data-is-leave-page="true"]')) return false;
+  // Visible explicit leave / post-call / sign-in gate means not in call
+  if (isPostCallScreen() || isLoginGateScreen()) return false;
 
   // ── 1. Visible Leave / hangup button (aria-label, jsname, or language-agnostic Material icon) ──
-  const leaveBtn = queryVisible(
-    'button[aria-label*="leave" i], button[data-tooltip*="leave" i],' +
-    'button[aria-label*="end call" i], button[data-tooltip*="end call" i],' +
-    'button[aria-label*="hang up" i], button[data-tooltip*="hang up" i],' +
-    'button[jsname="CQyAgc"], button.ftVzxd'
-  ) || hasVisibleMaterialIcon(["call_end"]);
-  if (leaveBtn) return true;
+  if (hasVisibleHangupButton()) return true;
 
   // ── 2. Visible call controls bottom bar paired with call controls ────────────────────────────
   const callControls = queryVisible(
@@ -130,7 +205,7 @@ function isActuallyInCall() {
 }
 
 function isPreJoinLobby() {
-  if (isActuallyInCall()) return false;
+  if (isActuallyInCall() || isPostCallScreen() || isLoginGateScreen()) return false;
   // 1. Visible camera/mic permission dialog headings
   for (const el of document.querySelectorAll('h1, h2, h3, [role="heading"], [jsname="r4nke"]')) {
     if (!isElementVisible(el)) continue;
@@ -158,22 +233,9 @@ function isPreJoinLobby() {
 }
 
 function isActuallyLeftMeeting() {
+  if (isPostCallScreen()) return true;
   // Never treat pre-join or in-call states as "left meeting"
   if (isActuallyInCall() || isPreJoinLobby()) return false;
-  // Visible leave page indicator
-  if (queryVisible('[data-is-leave-page="true"]')) return true;
-  for (const h of document.querySelectorAll('h1, h2, .roSPhc, div[role="heading"]')) {
-    if (!isElementVisible(h)) continue;
-    const txt = (h.textContent || "").trim().toLowerCase();
-    if (
-      txt.includes("you left the meeting") ||
-      txt.includes("you've been removed from the meeting") ||
-      txt.includes("you are no longer in the meeting") ||
-      txt.includes("the meeting has ended")
-    ) {
-      return true;
-    }
-  }
   // Only return true (left) if definitively off the Meet room URL
   return !isOnMeetRoomUrl();
 }
@@ -241,10 +303,17 @@ function startMeeting() {
         safeSendMessage({ type: "UPDATE_PARTICIPANTS", maxParticipants });
       }
     }
+    if (isPostCallScreen() || !isOnMeetRoomUrl()) {
+      userStoppedSession = false;
+      clearInterval(endCheckInterval);
+      endCheckInterval = null;
+      endMeeting(true);
+      return;
+    }
     if (isActuallyLeftMeeting()) {
       consecutiveLeaveChecks++;
-      if (consecutiveLeaveChecks >= 3) {
-        console.log("[MeetMaxxing] Confirmed meeting end screen across multiple checks.");
+      if (consecutiveLeaveChecks >= 2) {
+        console.log("[MeetMaxxing] Confirmed meeting end screen.");
         clearInterval(endCheckInterval);
         endCheckInterval = null;
         endMeeting(true);
@@ -252,7 +321,7 @@ function startMeeting() {
     } else {
       consecutiveLeaveChecks = 0;
     }
-  }, 2000);
+  }, 1500);
 }
 
 function endMeeting(notifyBackground = true) {
@@ -284,9 +353,20 @@ function endMeeting(notifyBackground = true) {
 }
 
 function detectMeetingState() {
-  if (!isOnMeetRoomUrl()) {
+  if (!isOnMeetRoomUrl() || isLoginGateScreen()) {
     stopStatePolling();
     if (isInCallSession || meetingId) endMeeting(true);
+    if (typeof tryInjectPanel === "function") tryInjectPanel();
+    return;
+  }
+
+  if (isPostCallScreen()) {
+    userStoppedSession = false;
+    if (isInCallSession || meetingId) {
+      endMeeting(true);
+    }
+    if (typeof tryInjectPanel === "function") tryInjectPanel();
+    startStatePolling();
     return;
   }
 
@@ -301,6 +381,11 @@ function detectMeetingState() {
   if (isActuallyInCall()) {
     consecutiveLeaveChecks = 0;
     if (!isInCallSession || !meetingId) {
+      if (userStoppedSession) {
+        stopStatePolling();
+        if (typeof tryInjectPanel === "function") tryInjectPanel();
+        return;
+      }
       console.log("[MeetMaxxing] In-call controls active! Starting session...");
       startMeeting();
       safeSendMessage({ type: "ENSURE_SIDE_PANEL_OPEN" });
@@ -310,6 +395,7 @@ function detectMeetingState() {
     }
     if (typeof tryInjectPanel === "function") tryInjectPanel();
   } else {
+    if (typeof tryInjectPanel === "function") tryInjectPanel();
     // On a meet room URL but state not yet detected — keep polling for the UI to render
     startStatePolling();
   }
@@ -353,15 +439,22 @@ document.addEventListener("click", (e) => {
     const txt = (btn.innerText || btn.textContent || "").trim().toLowerCase();
     if (txt === "join now" || txt === "ask to join" || txt === "switch here" || txt === "rejoin") {
       console.log("[MeetMaxxing] User clicked Join/Rejoin. Polling for in-call state...");
+      userStoppedSession = false;
       stopStatePolling();
-      setTimeout(() => { detectMeetingState(); startStatePolling(); }, 1500);
+      setTimeout(() => { detectMeetingState(); startStatePolling(); }, 1000);
+      setTimeout(() => { if (!isInCallSession) detectMeetingState(); }, 2500);
     }
   }
-  if (target?.closest?.('[aria-label*="Leave call" i], [data-tooltip*="Leave call" i], button[aria-label*="Leave" i], button[data-tooltip*="Leave" i], .VfPpkd-Bz112c-LgbsSe.yHy1rc.eT1oJ.ftVzxd, i[aria-label*="Leave call" i]') ||
+  if (target?.closest?.('[aria-label*="Leave call" i], [data-tooltip*="Leave call" i], [aria-label*="End call" i], button[aria-label*="Leave" i], button[data-tooltip*="Leave" i], .VfPpkd-Bz112c-LgbsSe.yHy1rc.eT1oJ.ftVzxd, i[aria-label*="Leave call" i]') ||
       (btn && (btn.querySelector('i, span.google-material-icons, span.material-symbols-outlined')?.textContent || "").trim().toLowerCase() === "call_end")) {
     console.log("[MeetMaxxing] User clicked Leave call.");
     if (meetingId || isInCallSession) {
-      setTimeout(() => { if (isActuallyLeftMeeting()) endMeeting(true); }, 1500);
+      const checkLeft = () => {
+        if ((meetingId || isInCallSession) && isActuallyLeftMeeting()) endMeeting(true);
+      };
+      setTimeout(checkLeft, 450);
+      setTimeout(checkLeft, 1200);
+      setTimeout(checkLeft, 2200);
     }
   }
 }, { capture: true });
@@ -371,6 +464,8 @@ if (extRuntime?.onMessage) {
   extRuntime.onMessage.addListener((msg, sender, sendResponse) => {
     if (!msg || !msg.type) return;
     if (msg.type === "REQUEST_END_MEETING") {
+      userStoppedSession = true;
+      stopStatePolling();
       endMeeting(false);
       if (sendResponse) sendResponse({ ok: true });
     } else if (msg.type === "FLUSH_CAPTIONS") {
@@ -380,8 +475,10 @@ if (extRuntime?.onMessage) {
       window.meetingId = meetingId = msg.meetingId;
     } else if (msg.type === "GET_MEET_STATE") {
       const inCall = isActuallyInCall();
-      if (inCall && (!isInCallSession || !meetingId) && isConsentGiven()) {
+      if (inCall && (!isInCallSession || !meetingId) && isConsentGiven() && !userStoppedSession) {
         startMeeting();
+      } else if (!inCall && (isInCallSession || meetingId) && isPostCallScreen()) {
+        endMeeting(true);
       } else if (!inCall && isOnMeetRoomUrl()) {
         detectMeetingState();
       }
@@ -424,8 +521,10 @@ function handleUrlChange() {
     lastUrl = location.href;
     lastPathname = location.pathname;
     stopStatePolling();
-    if (pathnameChanged && (isInCallSession || meetingId)) {
-      endMeeting(true);
+    if (pathnameChanged) {
+      userStoppedSession = false;
+      if (isInCallSession || meetingId) endMeeting(true);
+      if (typeof tryInjectPanel === "function") tryInjectPanel();
     }
     detectMeetingState();
   } finally {

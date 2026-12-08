@@ -517,6 +517,8 @@ export function useCopilot() {
         }
       } else if (msg.type === "MEETING_ENDED") {
         setIsEnded(true);
+        setIsEnding(false);
+        setIsProcessing(false);
         setMeetingDetected(false);
       } else if (msg.type === "MIC_ERROR") {
         setErrorMessage(
@@ -552,6 +554,13 @@ export function useCopilot() {
           if (authTokenRef.current) setIsEnded(true);
           else setMeetingId("");
         } else if (changes.currentMeetingId.newValue) {
+          if (changes.currentMeetingId.oldValue && changes.currentMeetingId.oldValue !== changes.currentMeetingId.newValue) {
+            setTranscriptLines([]);
+            setSuggestions([]);
+            setNextQuestions([]);
+            setRecap("");
+            setErrorMessage("");
+          }
           setIsEnded(false);
           setMeetingDetected(false);
           setMeetingId(changes.currentMeetingId.newValue);

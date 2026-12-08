@@ -543,7 +543,12 @@ function isMeetRoomUrl(url) {
   try {
     const u = new URL(url);
     if (!u.hostname.includes("meet.google.com")) return false;
-    return u.pathname.length > 4 && !/^\/(landing|home|new|about|_\w*)\b/i.test(u.pathname);
+    const p = (u.pathname || "/").trim();
+    if (/^\/(landing|home|new|about|whoops|calling|getstarted|signin|login|auth|_\w*)(\/|$)/i.test(p)) {
+      return false;
+    }
+    if (/^\/lookup\/[a-z0-9._-]+/i.test(p)) return true;
+    return /^\/(?:u\/\d+\/)?[a-z]{2,5}-[a-z]{3,5}-[a-z]{2,5}(?:\/|$)/i.test(p);
   } catch (e) {
     return false;
   }
@@ -1055,8 +1060,12 @@ async function rehydrateState() {
       null;
     let tabSaysEnded = false;
     if (matchingTab?.id && matchingTab.status !== "loading") {
-      const tabState = await ext.sendTabMessage(matchingTab.id, { type: "GET_MEET_STATE" });
-      if (tabState && tabState.inCall === false) {
+      let tabState = await ext.sendTabMessage(matchingTab.id, { type: "GET_MEET_STATE" });
+      if (tabState === null && matchingTab.status === "complete") {
+        await new Promise((r) => setTimeout(r, 400));
+        tabState = await ext.sendTabMessage(matchingTab.id, { type: "GET_MEET_STATE" });
+      }
+      if (!tabState || tabState.inCall === false) {
         let otherLive = null;
         for (const t of tabs) {
           if (!t.id || t.id === matchingTab.id || !isMeetRoomUrl(t.url)) continue;
@@ -1065,7 +1074,9 @@ async function rehydrateState() {
         }
         if (otherLive) {
           matchingTab.id = otherLive.id;
-        } else {
+        } else if (tabState && tabState.inCall === false) {
+          tabSaysEnded = true;
+        } else if (matchingTab.status === "complete") {
           tabSaysEnded = true;
         }
       }
@@ -1483,9 +1494,9 @@ ext.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       }
 
       // If no Meet room tab is open or none is in call while stale currentMeetingId lingered
-      if (activeMeetingId && roomTabs.length === 0) {
+      if (activeMeetingId && (roomTabs.length === 0 || (!liveTab && roomTabs.every((t) => t.status !== "loading")))) {
         await handleMeetingEnd();
-      } else if (!activeMeetingId) {
+      } else if (!activeMeetingId && !liveTab) {
         await ext.storage.remove(["meetingDetected"]);
       }
       sendResponse({ active: Boolean(activeMeetingId), meetingId: activeMeetingId || null });

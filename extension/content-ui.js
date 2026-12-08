@@ -139,6 +139,7 @@ function toggleHideCaptions() {
     hideCaptionsStyle.id = "mm-hide-captions-style";
     hideCaptionsStyle.textContent = `
       div[class*="a4cQT"], div[class*="iTtpOb"], div[jsname="dsSS6e"], div[class*="bhZ0Nb"],
+      .iOzk7, [jscontroller="KPn5nb"], [jsname="dsyhDe"],
       [role="region"][aria-label*="caption" i], [role="region"][aria-label*="subtitle" i] {
         opacity: 0 !important;
         pointer-events: none !important;
@@ -157,15 +158,23 @@ function findCaptionToggleButtons() {
   const matches = new Set(
     document.querySelectorAll(
       'button[aria-label*="caption" i], button[aria-label*="subtitle" i], ' +
-      'button[data-tooltip*="caption" i], button[data-tooltip-id*="caption" i], button[jsname="r8qRAd"], ' +
-      '[role="menuitem"][aria-label*="caption" i], [role="menuitemcheckbox"][aria-label*="caption" i]'
+      'button[data-tooltip*="caption" i], button[data-tooltip-id*="caption" i], ' +
+      'button[jsname="r8qRAd"], button[jsname="bH73pd"], ' +
+      '[role="menuitem"][aria-label*="caption" i], [role="menuitemcheckbox"][aria-label*="caption" i], ' +
+      '[role="switch"][aria-label*="caption" i]'
     )
   );
-  for (const btn of document.querySelectorAll('button, [role="menuitem"], [role="menuitemcheckbox"]')) {
+  for (const btn of document.querySelectorAll('button, [role="menuitem"], [role="menuitemcheckbox"], [role="switch"]')) {
     const icon = btn.querySelector('i, span.google-material-icons, span.material-symbols-outlined');
     const iconTxt = (icon?.textContent || "").trim().toLowerCase();
     const labelTxt = (btn.textContent || "").trim().toLowerCase();
-    if (iconTxt === "closed_caption" || iconTxt === "closed_caption_off" || /^turn (on|off) captions$/i.test(labelTxt)) {
+    if (
+      iconTxt === "closed_caption" ||
+      iconTxt === "closed_caption_off" ||
+      iconTxt === "subtitles" ||
+      iconTxt === "subtitles_off" ||
+      /^(turn (on|off)|show|hide) captions$/i.test(labelTxt)
+    ) {
       matches.add(btn);
     }
   }
@@ -182,58 +191,57 @@ function injectVisibilityButton() {
   if (document.getElementById("mm-caption-visibility-btn")) return;
   const btn = document.createElement("button");
   btn.id = "mm-caption-visibility-btn";
+  btn.type = "button";
+
+  const getRightOffset = () => {
+    const panel = document.getElementById("mm-panel-root");
+    const panelOpen = panel && panel.style.display !== "none" && !panel.classList.contains("mm-collapsed");
+    return panelOpen ? "396px" : "18px";
+  };
+
   btn.style.cssText = `
-    background: #3c4043; color: #e8eaed; width: 40px; height: 40px;
-    border-radius: 100px; display: flex; align-items: center; justify-content: center;
-    cursor: pointer; border: none; margin: 0 4px;
-    transition: background 0.2s; flex-shrink: 0;
+    position: fixed !important; bottom: 86px !important; right: ${getRightOffset()} !important;
+    z-index: 2147483645 !important;
+    background: #1e1f20; color: #e3e3e3; height: 34px; padding: 0 12px;
+    border-radius: 9999px; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    cursor: pointer; border: 1px solid rgba(255,255,255,0.16);
+    font-family: 'Inter', 'Google Sans', system-ui, sans-serif; font-size: 11.5px; font-weight: 700;
+    box-shadow: 0 4px 14px rgba(0,0,0,0.4); transition: right 0.35s cubic-bezier(0.2,0,0,1), background 0.2s;
   `;
 
-  const eyeOpenSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M12 3c5.392 0 9.878 3.88 10.819 9-.94 5.12-5.427 9-10.819 9-5.392 0-9.878-3.88-10.819-9C2.121 6.88 6.608 3 12 3zm0 16a9.005 9.005 0 0 0 8.777-7A9.005 9.005 0 0 0 12 5a9.005 9.005 0 0 0-8.777 7A9.005 9.005 0 0 0 12 19zm0-2a5 5 0 1 1 0-10 5 5 0 0 1 0 10zm0-2a3 3 0 1 0 0-6 3 3 0 0 0 0 6z"></path></svg>`;
-  const eyeCloseSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M10.94 6.088c.348-.057.708-.088 1.06-.088 5.392 0 9.878 3.88 10.819 9-.263 1.43-.876 2.733-1.723 3.84l-1.446-1.445a9.006 9.006 0 0 0 1.15-2.395A9.005 9.005 0 0 0 12 5c-.476 0-.94.037-1.393.107l.333 1.011zm9.645 15.427-1.414 1.414-3.791-3.79a11.196 11.196 0 0 1-3.38.261c-5.392 0-9.878-3.88-10.819-9a10.966 10.966 0 0 1 2.37-4.47l-2.228-2.228 1.414-1.414 17.848 17.848zM4.654 7.483A9.013 9.013 0 0 0 3.223 12a9.005 9.005 0 0 0 8.777 7c.803 0 1.58-.105 2.316-.304L12.52 16.9a5 5 0 0 1-5.421-5.42L4.654 7.483zM14 12a2 2 0 0 1-2 2l-1.748-1.748c.046-.732.616-1.302 1.348-1.348L14 12.001zM11.95 7a5 5 0 0 1 4.95 4.95l-1.921-1.921A3.003 3.003 0 0 0 11.95 7z"></path></svg>`;
+  window.__mm_syncVisibilityBtnPos = (collapsed) => {
+    const el = document.getElementById("mm-caption-visibility-btn");
+    if (!el) return;
+    el.style.right = collapsed ? "18px" : "396px";
+  };
+
+  const eyeOpenSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><path d="M12 3c5.392 0 9.878 3.88 10.819 9-.94 5.12-5.427 9-10.819 9-5.392 0-9.878-3.88-10.819-9C2.121 6.88 6.608 3 12 3zm0 16a9.005 9.005 0 0 0 8.777-7A9.005 9.005 0 0 0 12 5a9.005 9.005 0 0 0-8.777 7A9.005 9.005 0 0 0 12 19zm0-2a5 5 0 1 1 0-10 5 5 0 0 1 0 10zm0-2a3 3 0 1 0 0-6 3 3 0 0 0 0 6z"></path></svg>`;
+  const eyeCloseSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><path d="M10.94 6.088c.348-.057.708-.088 1.06-.088 5.392 0 9.878 3.88 10.819 9-.263 1.43-.876 2.733-1.723 3.84l-1.446-1.445a9.006 9.006 0 0 0 1.15-2.395A9.005 9.005 0 0 0 12 5c-.476 0-.94.037-1.393.107l.333 1.011zm9.645 15.427-1.414 1.414-3.791-3.79a11.196 11.196 0 0 1-3.38.261c-5.392 0-9.878-3.88-10.819-9a10.966 10.966 0 0 1 2.37-4.47l-2.228-2.228 1.414-1.414 17.848 17.848zM4.654 7.483A9.013 9.013 0 0 0 3.223 12a9.005 9.005 0 0 0 8.777 7c.803 0 1.58-.105 2.316-.304L12.52 16.9a5 5 0 0 1-5.421-5.42L4.654 7.483zM14 12a2 2 0 0 1-2 2l-1.748-1.748c.046-.732.616-1.302 1.348-1.348L14 12.001zM11.95 7a5 5 0 0 1 4.95 4.95l-1.921-1.921A3.003 3.003 0 0 0 11.95 7z"></path></svg>`;
 
   if (!hideCaptionsStyle) toggleHideCaptions();
   const parser = new DOMParser();
   const openIcon = parser.parseFromString(eyeOpenSvg, "image/svg+xml").documentElement;
   const closeIcon = parser.parseFromString(eyeCloseSvg, "image/svg+xml").documentElement;
 
-  btn.replaceChildren(closeIcon.cloneNode(true));
-  btn.title = "Captions Hidden (MeetMaxxing)";
-  btn.style.background = "#ea4335";
-  btn.style.color = "#fff";
+  const setVisual = (hidden) => {
+    const label = document.createElement("span");
+    label.textContent = hidden ? "CC Hidden" : "CC Visible";
+    btn.replaceChildren((hidden ? closeIcon : openIcon).cloneNode(true), label);
+    btn.style.background = hidden ? "#601410" : "#1e1f20";
+    btn.style.color = hidden ? "#f9dedc" : "#e3e3e3";
+    btn.style.borderColor = hidden ? "rgba(242,184,181,0.45)" : "rgba(255,255,255,0.16)";
+    btn.title = hidden ? "Click to show Meet live captions on screen" : "Click to hide Meet live captions on screen";
+  };
 
-  btn.onmouseover = () => { if (!hideCaptionsStyle) btn.style.background = "#4d5156"; };
-  btn.onmouseout = () => { if (!hideCaptionsStyle) btn.style.background = "#3c4043"; };
+  setVisual(true);
 
   btn.onclick = () => {
     toggleHideCaptions();
-    if (hideCaptionsStyle) {
-      btn.replaceChildren(closeIcon.cloneNode(true));
-      btn.style.background = "#ea4335";
-      btn.style.color = "#fff";
-      btn.title = "Captions Hidden (MeetMaxxing)";
-    } else {
-      btn.replaceChildren(openIcon.cloneNode(true));
-      btn.style.background = "#3c4043";
-      btn.style.color = "#e8eaed";
-      btn.title = "Captions Visible (MeetMaxxing)";
-    }
+    setVisual(Boolean(hideCaptionsStyle));
   };
 
-  if (visibilityAttachInterval) clearInterval(visibilityAttachInterval);
-  visibilityAttachInterval = setInterval(() => {
-    const ccBtn = document.querySelector('.UTNHae') || findCaptionToggleButtons()[0];
-    if (ccBtn) {
-      const wrapper = ccBtn.closest('.UTNHae') || ccBtn.parentElement;
-      if (wrapper && wrapper.parentElement) {
-        if (!document.getElementById("mm-caption-visibility-btn")) {
-          wrapper.parentElement.insertBefore(btn, wrapper.nextSibling);
-        }
-        clearInterval(visibilityAttachInterval);
-        visibilityAttachInterval = null;
-      }
-    }
-  }, 2000);
+  // Mount safely on documentElement so Meet's updated bottom control bar layout never gets displaced
+  document.documentElement.appendChild(btn);
 }
 
 function setCcUnavailableFlag(unavailable) {
@@ -266,7 +274,7 @@ function autoEnableCC() {
       const icon = btn.querySelector('i, span.google-material-icons, span.material-symbols-outlined');
       const iconText = (icon?.textContent || "").trim().toLowerCase();
 
-      const alreadyOn = isPressed || /turn off|disable|hide/.test(label) || (iconText === "closed_caption" && !/turn on|enable/.test(label) && ariaPressed !== "false");
+      const alreadyOn = isPressed || /turn off|disable|hide captions/i.test(label) || (iconText === "closed_caption" && !/turn on|enable|show/i.test(label) && ariaPressed !== "false");
       if (alreadyOn) {
         console.log("[MeetMaxxing] CC already enabled.");
         setCcUnavailableFlag(false);
@@ -275,7 +283,7 @@ function autoEnableCC() {
         return;
       }
 
-      if (ariaPressed === "false" || iconText === "closed_caption_off" || /turn on|enable|caption|subtitle/.test(label)) {
+      if (ariaPressed === "false" || iconText === "closed_caption_off" || iconText === "subtitles_off" || /turn on|show captions|enable|caption|subtitle/i.test(label)) {
         btn.click();
         console.log("[MeetMaxxing] Auto-enabled CC.");
         setCcUnavailableFlag(false);
