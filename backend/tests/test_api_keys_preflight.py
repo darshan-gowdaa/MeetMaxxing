@@ -924,3 +924,11 @@ async def test_gemini_location_block_falls_back_via_relay(monkeypatch):
     )
     assert models_res.status_code == 200
     assert [m["id"] for m in models_res.json()["models"]] == ["gemini-2.5-flash"]
+
+    # Non-AIza Google key (e.g., AQ. vertex/express format or quoted whitespace) passes cleanly
+    res_aq = client.post(
+        "/api-keys/test",
+        json={"provider_id": "google", "api_key": ' "AQ.Ab8RN6-test.key.value" '},
+    )
+    assert res_aq.status_code == 200
+    assert res_aq.json()["valid"] is True

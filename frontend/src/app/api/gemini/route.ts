@@ -8,10 +8,11 @@ const ALLOWED_GEMINI_PATH_RE =
 
 export async function POST(req: NextRequest) {
   try {
-    const apiKey = (req.headers.get("x-goog-api-key") || "").trim();
-    if (!/^AIza[A-Za-z0-9_-]{12,240}$/.test(apiKey)) {
+    const rawHeader = req.headers.get("x-goog-api-key") || "";
+    const apiKey = rawHeader.trim().replace(/^['"]+|['"]+$/g, "");
+    if (!apiKey || apiKey.length < 8 || apiKey.length > 512 || /[\s\x00-\x1f\x7f]/.test(apiKey)) {
       return NextResponse.json(
-        { error: { code: 400, message: "Invalid Google API key header.", status: "INVALID_ARGUMENT" } },
+        { error: { code: 400, message: "Invalid Google API key.", status: "INVALID_ARGUMENT" } },
         { status: 400 }
       );
     }

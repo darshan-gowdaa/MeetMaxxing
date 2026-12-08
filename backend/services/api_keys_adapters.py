@@ -422,8 +422,9 @@ async def call_gemini_via_relay(
     relay_url = get_gemini_relay_url()
     if not relay_url:
         return None
+    clean_key = (key or "").strip().strip('"').strip("'")
     payload = {"path": path.lstrip("/"), "method": method.upper(), "body": json_body}
-    headers = {"x-goog-api-key": key.strip(), "Content-Type": "application/json"}
+    headers = {"x-goog-api-key": clean_key, "Content-Type": "application/json"}
     try:
         if client is not None:
             return await client.post(
@@ -721,7 +722,7 @@ class GoogleAdapter(HttpProviderAdapter):
         "google",
         "Google Gemini",
         "https://ai.google.dev/docs",
-        "^AIza.*",
+        "^(AIza|AQ\\.).*",
     )
     check_url = "https://generativelanguage.googleapis.com/v1beta/models"
     chat_url = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
@@ -730,8 +731,12 @@ class GoogleAdapter(HttpProviderAdapter):
     max_probe_candidates = 12
     probe_concurrency = 4
 
+    @staticmethod
+    def _clean_key(key: str) -> str:
+        return (key or "").strip().strip('"').strip("'")
+
     def _request_headers(self, key: str) -> dict[str, str]:
-        return {"x-goog-api-key": key}
+        return {"x-goog-api-key": self._clean_key(key)}
 
     def _request_url(self, base_url: str, key: str) -> str:
         return base_url
@@ -741,7 +746,10 @@ class GoogleAdapter(HttpProviderAdapter):
     ) -> tuple[str, dict[str, str], dict[str, Any]]:
         return (
             f"https://generativelanguage.googleapis.com/v1beta/models/{model_id}:generateContent",
-            {"Content-Type": "application/json", "x-goog-api-key": key},
+            {
+                "Content-Type": "application/json",
+                "x-goog-api-key": self._clean_key(key),
+            },
             {
                 "contents": [{"role": "user", "parts": [{"text": "hi"}]}],
                 "generationConfig": {"maxOutputTokens": 4},

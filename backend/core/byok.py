@@ -347,7 +347,7 @@ class GoogleByokClient(ByokClientStrategy):
         )
 
         selected_model = model or "gemini-2.5-flash"
-        clean_key = api_key.strip()
+        clean_key = api_key.strip().strip('"').strip("'")
         try:
             from google import genai
             from google.genai import types as genai_types
