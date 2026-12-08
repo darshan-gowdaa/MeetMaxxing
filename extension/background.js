@@ -10,10 +10,29 @@ if (typeof importScripts === 'function' && typeof MEETMAXXING_CONFIG === 'undefi
 }
 
 let ws = null;
+let wsMeetingId = null;
 let activeMeetingId = null;
 let activeMeetTabId = null;
 let activeMeetCode = "";
 let activeMeetingMaxParticipants = 1;
+let lifecycleLock = Promise.resolve();
+let startInFlightPromise = null;
+const pendingTranscriptSends = new Set();
+
+function withLifecycleLock(fn) {
+  const run = lifecycleLock.then(fn, fn);
+  lifecycleLock = run.catch(() => {});
+  return run;
+}
+
+function closeActiveWebSocket() {
+  const old = ws;
+  ws = null;
+  wsMeetingId = null;
+  if (old) {
+    try { old.close(); } catch (e) {}
+  }
+}
 
 const BASE = MEETMAXXING_CONFIG.BASE_URL_BACKEND;
 const WS_BASE = MEETMAXXING_CONFIG.WS_URL;
@@ -62,8 +81,40 @@ function isUuid(val) {
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(val || "").trim());
 }
 
+function sanitizeErrorText(raw, fallback = "Something went wrong. Please try again.") {
+  const text = String(raw || "").trim();
+  if (!text) return fallback;
+  if (
+    text.length > 220 ||
+    /^\s*[\[{]/.test(text) ||
+    /"error"\s*:|FAILED_PRECONDITION|Exception|Traceback|\bHTTP\s+\d{3}\b|\bGitHub API\b|\bSupabase\b|\bQdrant\b|\bJWT\b/i.test(text)
+  ) {
+    if (/location|region|country|not supported/i.test(text)) {
+      return "Provider blocked requests from the server region. Test again or switch providers.";
+    }
+    if (/rate\s*limit|quota|429/i.test(text)) {
+      return "Service is temporarily busy. Please wait a moment and try again.";
+    }
+    if (/unauthorized|invalid.*key|401|403/i.test(text)) {
+      return "Your session or provider key needs attention. Sign in or update your key in Settings.";
+    }
+    return fallback;
+  }
+  return text.replace(/\bBYOK\b/gi, "Custom Key");
+}
+
+function friendlyHttpError(status, fallback = "Unable to complete request. Please try again.") {
+  if (status === 401 || status === 403) return "Your session expired. Sign in again to continue.";
+  if (status === 404) return "This meeting could not be found. It may have ended.";
+  if (status === 429) return "AI service is temporarily busy. Please wait a moment and try again.";
+  if (status === 502 || status === 503 || status === 504) return "MeetMaxxing server is waking up. Retrying shortly.";
+  if (status >= 500) return "Server had trouble completing that request. Please try again.";
+  return fallback;
+}
+
 let refreshInFlight = null;          // single-flight lock (Promise|null)
 let lastRefreshAttempt = 0;          // ms timestamp, rate-limits refresh HTTP calls
+let lastRefreshTransient = false;    // true when last failure was 5xx/network outage
 const REFRESH_MIN_INTERVAL = 10 * 1000;      // min 10s between refresh attempts
 const REFRESH_THRESHOLD_MS = 2 * 60 * 1000;  // proactively refresh when <2min left
 
@@ -130,7 +181,7 @@ async function clearAuth(nextState = "expired") {
     activeAuthToken = "";
     activeRefreshToken = "";
     activeAuthSub = "";
-    await ext.storage.remove(["authToken", "authRefreshToken"]);
+    await ext.storage.remove(["authToken", "authRefreshToken", "engineStatus", "engineUpdatedAt", "poweredBy"]);
     await setAuthState(nextState);
   } finally {
     isExplicitAuthClearing = false;
@@ -138,7 +189,7 @@ async function clearAuth(nextState = "expired") {
 }
 
 async function resetSessionMeetingData(broadcastEnd = true) {
-  if (ws) { try { ws.close(); } catch (e) {} ws = null; }
+  closeActiveWebSocket();
   activeMeetingId = null;
   activeMeetTabId = null;
   activeMeetCode = "";
@@ -176,12 +227,14 @@ async function applyAuthTokens(token, refreshToken = "") {
 
   if (!isTokenExpired(cleanToken)) {
     await setAuthState("authenticated");
+    syncEnginePreferences();
     await resyncProvisionalMeetingAfterLogin();
     return { ok: true, state: authState };
   }
 
   if (activeRefreshToken) {
-    const ok = await refreshAuthToken();
+    const ok = await refreshAuthToken(true);
+    if (ok) syncEnginePreferences();
     return { ok, state: authState };
   }
 
@@ -198,9 +251,9 @@ async function performSignOut() {
 
 // Exchange the stored refresh token for a new access token via the backend.
 // Single-flight: concurrent 401s share one refresh; others wait and reuse it.
-async function refreshAuthToken() {
+async function refreshAuthToken(forceBypass = false) {
   if (refreshInFlight) return refreshInFlight;
-  refreshInFlight = doRefresh();
+  refreshInFlight = doRefresh(forceBypass);
   try {
     return await refreshInFlight;
   } finally {
@@ -208,7 +261,8 @@ async function refreshAuthToken() {
   }
 }
 
-async function doRefresh() {
+async function doRefresh(forceBypass = false) {
+  lastRefreshTransient = false;
   const r = await ext.storage.get(["authRefreshToken"]);
   if (!r.authRefreshToken) {
     // No refresh token: verify whether existing access token is still valid.
@@ -219,7 +273,7 @@ async function doRefresh() {
 
   const expectedSub = activeAuthSub;
   const now = Date.now();
-  if (now - lastRefreshAttempt < REFRESH_MIN_INTERVAL) {
+  if (!forceBypass && now - lastRefreshAttempt < REFRESH_MIN_INTERVAL) {
     if (activeAuthToken && !isTokenExpired(activeAuthToken)) return true;
     return false;
   }
@@ -240,7 +294,8 @@ async function doRefresh() {
     if (!res.ok) {
       if (res.status >= 500) {
         // Backend might be waking up or down. Don't wipe session!
-        throw new Error("server error: " + res.status);
+        lastRefreshTransient = true;
+        return false;
       }
       // 4xx error means token is actually invalid/expired
       await clearAuth("expired");
@@ -266,6 +321,7 @@ async function doRefresh() {
   } catch (e) {
     // Network errors (e.g., fetch failed entirely) or 5xx errors.
     // Do not clear tokens so they can try again when backend is awake.
+    lastRefreshTransient = true;
     return false;
   }
 }
@@ -280,9 +336,13 @@ function notifyColdStart() {
 }
 
 function notifyColdStartResolved() {
+  const wasStarting = coldStartNotifiedAt > 0;
   coldStartNotifiedAt = 0;
   ext.storage.remove(["backendStarting"]);
   ext.broadcast({ type: "BACKEND_READY" });
+  if (wasStarting && activeRefreshToken && (!activeAuthToken || tokenIsExpiringSoon(activeAuthToken))) {
+    refreshAuthToken(true).catch(() => {});
+  }
 }
 
 function isColdStartStatus(status) {
@@ -321,7 +381,7 @@ async function authFetch(url, options = {}) {
   let res = await fetch(url, { ...options, headers });
 
   if (res.status === 401) {
-    const ok = await refreshAuthToken();
+    const ok = await refreshAuthToken(true);
     if (ok && activeAuthToken) {
       headers.Authorization = `Bearer ${activeAuthToken}`;
       res = await fetch(url, { ...options, headers });
@@ -334,23 +394,92 @@ async function authFetch(url, options = {}) {
   return res;
 }
 
+let engineSyncInFlight = null;
+async function syncEnginePreferences(hintPayload = null) {
+  if (hintPayload && typeof hintPayload === "object") {
+    const hintStatus = {
+      mode: hintPayload.mode || "managed",
+      isByok: hintPayload.mode === "manual",
+      hasActiveKey: Boolean(hintPayload.hasActiveKey),
+      missingByokKey: Boolean(hintPayload.missingByokKey),
+      activeLabel: hintPayload.activeLabel || "MeetMaxxing AI (Default)",
+      resolvedProvider: hintPayload.resolvedProvider || "managed",
+      modelOverride: hintPayload.modelOverride || "",
+      updatedAt: Date.now(),
+    };
+    await ext.storage.set({
+      poweredBy: hintStatus.activeLabel,
+      engineStatus: hintStatus,
+      engineUpdatedAt: hintStatus.updatedAt,
+    });
+    ext.broadcast({ type: "ENGINE_UPDATED", engineStatus: hintStatus, poweredBy: hintStatus.activeLabel });
+  }
+  if (engineSyncInFlight) return engineSyncInFlight;
+  engineSyncInFlight = (async () => {
+    try {
+      await ensureRehydrated();
+      if (!activeAuthToken && !activeRefreshToken) return null;
+      const res = await authFetch(`${BASE}/api/api-keys/model-preferences`);
+      if (!res || !res.ok) return null;
+      const data = await res.json();
+      const mode = data?.mode || "managed";
+      const hasActiveKey = Boolean(data?.has_active_key);
+      const missingByokKey = Boolean(data?.missing_byok_key ?? (mode === "manual" && !hasActiveKey));
+      const engineStatus = {
+        mode,
+        isByok: mode === "manual",
+        hasActiveKey,
+        missingByokKey,
+        activeLabel: data?.active_label || "MeetMaxxing AI (Default)",
+        resolvedProvider: data?.resolved_provider || "managed",
+        modelOverride: data?.model_override || "",
+        updatedAt: Date.now(),
+      };
+      await ext.storage.set({
+        poweredBy: engineStatus.activeLabel,
+        engineStatus,
+        engineUpdatedAt: engineStatus.updatedAt,
+      });
+      ext.broadcast({ type: "ENGINE_UPDATED", engineStatus, poweredBy: engineStatus.activeLabel });
+      return engineStatus;
+    } catch {
+      return null;
+    } finally {
+      engineSyncInFlight = null;
+    }
+  })();
+  return engineSyncInFlight;
+}
+
 // ─── WebSocket ───────────────────────────────────────────────────────────────
 function connectWebSocket(meetingId) {
-  if (ws) { try { ws.close(); } catch (e) {} ws = null; }
+  closeActiveWebSocket();
   if (!meetingId || !activeAuthToken || isTokenExpired(activeAuthToken)) return;
 
   // Both Chrome and Firefox append the token as a query param. (The old
   // comment claiming Firefox MV2 can't do this was stale — Firefox supports
   // query params on WebSocket URLs fine.)
   const wsUrl = `${WS_BASE}/ingest/ws/${meetingId}?token=${encodeURIComponent(activeAuthToken || "")}`;
-  try { ws = new WebSocket(wsUrl); } catch (e) { return; }
+  let socket;
+  try {
+    socket = new WebSocket(wsUrl);
+  } catch (e) {
+    return;
+  }
+  ws = socket;
+  wsMeetingId = meetingId;
 
-  ws.onmessage = (event) => {
+  socket.onmessage = (event) => {
+    if (ws !== socket) return;
     try {
       const msg = JSON.parse(event.data);
       if (msg.type === "copilot_update" && msg.data) {
-        const update = { ...msg.data, meeting_id: msg.data.meeting_id || activeMeetingId };
-        ext.storage.set({ copilot_state: update, poweredBy: update.powered_by });
+        const targetId = msg.data.meeting_id || activeMeetingId;
+        if (activeMeetingId && targetId && activeMeetingId !== targetId) return;
+        const update = { ...msg.data, meeting_id: targetId };
+        const patch = { copilot_state: update };
+        if (update.powered_by) patch.poweredBy = update.powered_by;
+        ext.storage.set(patch);
         ext.broadcast({ type: "COPILOT_UPDATE", data: update });
       } else if (msg.type === "live_caption_chunk" && msg.chunk) {
         // Skip WS echo for DOM chunks already emitted locally via INGEST_CHUNK
@@ -366,16 +495,19 @@ function connectWebSocket(meetingId) {
     } catch (e) {}
   };
 
-  ws.onopen = () => {
+  socket.onopen = () => {
+    if (ws !== socket) return;
     wsReconnectAttempts = 0;
     notifyColdStartResolved();
   };
 
-  ws.onclose = (event) => {
+  socket.onclose = (event) => {
+    if (ws !== socket) return;
     ws = null;
+    wsMeetingId = null;
     // 4401 = backend rejected the token → refresh (or expire) and reconnect if meeting active.
     if (event && event.code === 4401) {
-      refreshAuthToken().then((ok) => {
+      refreshAuthToken(true).then((ok) => {
         if (ok && activeMeetingId === meetingId) {
           connectWebSocket(meetingId);
         }
@@ -394,12 +526,13 @@ function connectWebSocket(meetingId) {
       ext.api.alarms.create("wsReconnect", { delayInMinutes: Math.max(delay / 60000, 0.1) });
     } else {
       setTimeout(() => {
-        if (activeMeetingId === meetingId) connectWebSocket(meetingId);
+        if (activeMeetingId === meetingId && ws !== socket) connectWebSocket(meetingId);
       }, delay);
     }
   };
 
-  ws.onerror = () => {
+  socket.onerror = () => {
+    if (ws !== socket) return;
     // Network errors / 503 during Render boot surface as a cold start.
     notifyColdStart();
   };
@@ -669,8 +802,8 @@ async function checkForExtensionUpdates(force = false) {
         });
       } else {
         const errMsg = res.status === 403 || res.status === 429
-          ? "GitHub API rate limit reached"
-          : `GitHub API returned ${res.status}`;
+          ? "Update service is busy. Try again in a moment."
+          : "Unable to check for updates right now.";
         return {
           ok: false,
           version: currentVersion,
@@ -714,7 +847,7 @@ async function checkForExtensionUpdates(force = false) {
         latestRelease: releaseInfo,
       };
     } catch (err) {
-      return { ok: false, version: currentVersion, error: String(err?.message || err) };
+      return { ok: false, version: currentVersion, error: "Unable to reach update service." };
     }
   })();
 
@@ -726,13 +859,24 @@ async function checkForExtensionUpdates(force = false) {
 }
 
 // ─── Meeting lifecycle ───────────────────────────────────────────────────────
+async function drainPendingTranscriptSends(timeoutMs = 2000) {
+  if (pendingTranscriptSends.size === 0) return;
+  try {
+    await Promise.race([
+      Promise.allSettled([...pendingTranscriptSends]),
+      new Promise((r) => setTimeout(r, timeoutMs)),
+    ]);
+  } catch {}
+}
+
 async function handleMeetingEnd(explicitTitle) {
   const meetingIdToEnd = activeMeetingId;
   const codeToClear = activeMeetCode;
   const maxP = activeMeetingMaxParticipants;
-  if (ws) { try { ws.close(); } catch (e) {} ws = null; }
+  await drainPendingTranscriptSends();
+  closeActiveWebSocket();
   wsReconnectAttempts = 0;
-  stopTabAudioCapture();
+  await stopTabAudioCapture();
   activeMeetingId = null;
   activeMeetTabId = null;
   activeMeetCode = "";
@@ -855,9 +999,12 @@ function buildRecapText(data, targetId) {
 
 // Push update to storage + broadcast
 async function pushUpdate(updateData, targetId) {
+  if (activeMeetingId && targetId && activeMeetingId !== targetId) return;
   const res = await ext.storage.get(["copilot_state"]);
   const tagged = { ...(res.copilot_state || {}), ...updateData, meeting_id: updateData.meeting_id || targetId };
-  await ext.storage.set({ copilot_state: tagged, poweredBy: tagged.powered_by });
+  const patch = { copilot_state: tagged };
+  if (tagged.powered_by) patch.poweredBy = tagged.powered_by;
+  await ext.storage.set(patch);
   ext.broadcast({ type: "COPILOT_UPDATE", data: tagged });
 }
 
@@ -879,7 +1026,12 @@ async function rehydrateState() {
     // Expired/missing access token with a refresh token → try to refresh.
     const ok = await refreshAuthToken();
     if (!ok && !(activeAuthToken && !isTokenExpired(activeAuthToken))) {
-      await setAuthState("expired");
+      if (lastRefreshTransient) {
+        await setAuthState(activeAuthToken ? "authenticated" : "loading");
+        notifyColdStart();
+      } else {
+        await setAuthState("expired");
+      }
     }
   }
 
@@ -902,7 +1054,7 @@ async function rehydrateState() {
       tabs.find((t) => isMeetRoomUrl(t.url)) ||
       null;
     let tabSaysEnded = false;
-    if (matchingTab?.id) {
+    if (matchingTab?.id && matchingTab.status !== "loading") {
       const tabState = await ext.sendTabMessage(matchingTab.id, { type: "GET_MEET_STATE" });
       if (tabState && tabState.inCall === false) {
         let otherLive = null;
@@ -1054,9 +1206,10 @@ ext.storageOnChanged.addListener(async (changes, area) => {
 
     if (!isTokenExpired(activeAuthToken)) {
       await setAuthState("authenticated");
+      syncEnginePreferences();
       await resyncProvisionalMeetingAfterLogin();
     } else if (activeRefreshToken) {
-      await refreshAuthToken();
+      await refreshAuthToken(true);
     } else {
       await setAuthState("expired");
     }
@@ -1182,10 +1335,10 @@ async function stopTabAudioCapture() {
 
 async function startTabAudioCapture(tabId, meetingId) {
   if (ext.isFx || !ext.api?.tabCapture?.getMediaStreamId || !ext.api?.offscreen) {
-    return { ok: false, error: "Tab audio capture is only available in Chrome MV3." };
+    return { ok: false, error: "Tab audio capture is only available in Chrome." };
   }
   if (!tabId || !meetingId) {
-    return { ok: false, error: "No active Google Meet tab to capture." };
+    return { ok: false, error: "Open an active Google Meet call tab to capture audio." };
   }
   try {
     const streamId = await new Promise((resolve, reject) => {
@@ -1197,22 +1350,31 @@ async function startTabAudioCapture(tabId, meetingId) {
       });
     });
     await ensureOffscreenDocument();
-    await ext.runtime.sendMessage({
+    const captureRes = await ext.runtime.sendMessage({
       target: "offscreen",
       type: "START_CAPTURE",
       streamId,
       meetingId,
     });
+    if (captureRes && captureRes.ok === false) {
+      return { ok: false, error: captureRes.error || "Could not start tab audio capture." };
+    }
     tabAudioActive = true;
     await ext.storage.set({ tabAudioActive: true, tabAudioPending: false, ccUnavailable: false });
     return { ok: true };
   } catch (err) {
-    const message = String(err?.message || err || "Tab audio capture failed");
-    const needsGesture = /invoked|gesture|activeTab/i.test(message);
+    const raw = String(err?.message || err || "");
+    const needsGesture = /invoked|gesture|activeTab/i.test(raw);
     if (needsGesture) {
       await ext.storage.set({ tabAudioPending: true });
     }
-    return { ok: false, needsToolbarClick: needsGesture, error: message };
+    return {
+      ok: false,
+      needsToolbarClick: needsGesture,
+      error: needsGesture
+        ? "Click the MeetMaxxing toolbar icon once while on Google Meet to allow tab audio."
+        : "Could not start tab audio capture. Check browser permissions and try again.",
+    };
   }
 }
 
@@ -1258,20 +1420,28 @@ ext.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.type === "AUTH_TOKEN_UPDATED") {
     applyAuthTokens(msg.token, msg.refreshToken)
       .then((res) => sendResponse(res))
-      .catch((err) => sendResponse({ ok: false, error: String(err?.message || err) }));
+      .catch(() => sendResponse({ ok: false, error: "Could not save your sign-in session." }));
     return true;
   }
 
   if (msg.type === "SIGN_OUT") {
     performSignOut()
       .then((res) => sendResponse(res))
-      .catch((err) => sendResponse({ ok: false, error: String(err?.message || err) }));
+      .catch(() => sendResponse({ ok: false, error: "Could not sign out cleanly." }));
+    return true;
+  }
+
+  if (msg.type === "ENGINE_CONFIG_UPDATED" || msg.type === "GET_ENGINE_PREFERENCES") {
+    syncEnginePreferences(msg.payload || null)
+      .then((engineStatus) => sendResponse({ ok: Boolean(engineStatus), engineStatus }))
+      .catch(() => sendResponse({ ok: false }));
     return true;
   }
 
   if (msg.type === "REFRESH_AUTH") {
-    ensureRehydrated().then(() => refreshAuthToken()).then((ok) => {
-      sendResponse({ ok, state: authState, authenticated: authState === "authenticated" });
+    ensureRehydrated().then(() => refreshAuthToken(true)).then((ok) => {
+      if (ok) syncEnginePreferences();
+      sendResponse({ ok, state: authState, authenticated: authState === "authenticated", transient: lastRefreshTransient });
     });
     return true;
   }
@@ -1279,7 +1449,7 @@ ext.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.type === "REPORT_401" || msg.type === "AUTH_EXPIRED") {
     // Sidebar/content hit a 401 — trigger refresh; if it fails the state
     // machine flips to "expired" and all contexts are notified.
-    refreshAuthToken();
+    refreshAuthToken(true);
     sendResponse({ state: authState });
     return false;
   }
@@ -1330,7 +1500,15 @@ ext.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     else if (!title || title === "Google Meet") title = meetCode ? `Meet - ${meetCode}` : "Meet - Live Session";
 
     const tabId = sender?.tab?.id || null;
-    ensureRehydrated().then(async () => {
+    let responded = false;
+    const safeRespond = (payload) => {
+      if (responded) return;
+      responded = true;
+      try { sendResponse(payload); } catch {}
+    };
+
+    withLifecycleLock(async () => {
+      await ensureRehydrated();
       const now = Date.now();
       const sameOngoingCall = Boolean(
         activeMeetingId &&
@@ -1372,7 +1550,10 @@ ext.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       // Always resolve/create canonical active UUID from backend (backend reuses active row for same meetCode)
       const finalizeStart = async (resolvedId) => {
         // Guard against meeting ending while /ingest/start was in flight
-        if (!activeMeetingId || (activeMeetCode && meetCode && activeMeetCode !== meetCode)) return;
+        if (!activeMeetingId || (activeMeetCode && meetCode && activeMeetCode !== meetCode)) {
+          safeRespond({ success: false });
+          return;
+        }
         const canonicalId = resolvedId || provisionalId;
         activeMeetingId = canonicalId;
         if (meetCode) {
@@ -1385,10 +1566,10 @@ ext.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         connectWebSocket(canonicalId);
         await syncExtensionBadge();
         ext.broadcast({ type: "MEETING_STARTED", meetingId: canonicalId, title, startTime, reused: true });
-        sendResponse({ success: true, meetingId: canonicalId });
+        safeRespond({ success: true, meetingId: canonicalId });
       };
 
-      authFetch(`${BASE}/ingest/start`, {
+      const startReq = authFetch(`${BASE}/ingest/start`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ title, attendees: [], meet_code: meetCode, google_meet_link: meetCode }),
@@ -1400,9 +1581,13 @@ ext.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         .then((data) => finalizeStart(data?.meeting_id || provisionalId))
         .catch(() => {
           const fallback = sameOngoingCall ? activeMeetingId : provisionalId;
-          finalizeStart(fallback);
+          return finalizeStart(fallback);
+        })
+        .finally(() => {
+          if (startInFlightPromise === startReq) startInFlightPromise = null;
         });
-    });
+      startInFlightPromise = startReq;
+    }).catch(() => safeRespond({ success: false }));
     return true;
   }
 
@@ -1435,19 +1620,18 @@ ext.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
   if (msg.type === "AUDIO_CHUNK") {
     ensureRehydrated().then(() => {
-      if (!activeMeetingId) { sendResponse({ success: false }); return; }
+      const targetMeetingId = activeMeetingId || msg.meetingId;
+      if (!targetMeetingId) { sendResponse({ success: false }); return; }
       authFetch(`${BASE}/ingest/audio`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ meeting_id: activeMeetingId, audio_base64: msg.base64, mime_type: msg.mimeType || "audio/webm" }),
+        body: JSON.stringify({ meeting_id: targetMeetingId, audio_base64: msg.base64, mime_type: msg.mimeType || "audio/webm" }),
       }).then((r) => {
         if (!r || !r.ok) throw new Error(`HTTP ${r?.status || 500}`);
         return r.json();
       }).then((data) => {
-        if (data.copilot_update) {
-          const tagged = { ...data.copilot_update, meeting_id: data.copilot_update.meeting_id || activeMeetingId };
-          ext.storage.set({ copilot_state: tagged, poweredBy: tagged.powered_by });
-          ext.broadcast({ type: "COPILOT_UPDATE", data: tagged });
+        if (data?.copilot_update && activeMeetingId === targetMeetingId) {
+          pushUpdate(data.copilot_update, targetMeetingId);
         }
       }).catch(() => {});
       sendResponse({ success: true });
@@ -1466,43 +1650,58 @@ ext.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         sendResponse({ success: true, interim: true });
         return;
       }
-      const chunkMeetingId = msg.meetingId || activeMeetingId;
+      if (startInFlightPromise && !isUuid(msg.meetingId || activeMeetingId)) {
+        await Promise.race([
+          startInFlightPromise.catch(() => {}),
+          new Promise((r) => setTimeout(r, 2500)),
+        ]);
+      }
+      let chunkMeetingId = activeMeetingId || msg.meetingId;
+      if (!chunkMeetingId) {
+        const r = await ext.storage.get(["currentMeetingId"]);
+        if (r?.currentMeetingId) {
+          activeMeetingId = r.currentMeetingId;
+          chunkMeetingId = r.currentMeetingId;
+        }
+      }
+      if (!chunkMeetingId) {
+        sendResponse({ success: false });
+        return;
+      }
       const backendPayload = {
         ...chunk,
         utterance_id: chunk.utteranceId || chunk.utterance_id,
         meeting_id: chunkMeetingId,
       };
-      const handleSend = (id) => {
-        if (ws && ws.readyState === WebSocket.OPEN) {
-          try { ws.send(JSON.stringify({ ...backendPayload, meeting_id: id })); } catch (e) {}
-          sendResponse({ success: true });
-        } else if (id) {
-          if (!ws) connectWebSocket(id);
-          authFetch(`${BASE}/ingest/transcript`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ ...backendPayload, meeting_id: id }),
-          }).then((r) => sendResponse({ success: Boolean(r && r.ok) })).catch(() => sendResponse({ success: false }));
-        } else {
-          sendResponse({ success: false });
-        }
-      };
-
-      if (chunkMeetingId) {
-        handleSend(chunkMeetingId);
-      } else {
-        const r = await ext.storage.get(["currentMeetingId"]);
-        if (r?.currentMeetingId) { activeMeetingId = r.currentMeetingId; handleSend(activeMeetingId); }
-        else sendResponse({ success: false });
+      if (ws && ws.readyState === WebSocket.OPEN && wsMeetingId === chunkMeetingId) {
+        try { ws.send(JSON.stringify(backendPayload)); } catch (e) {}
+        sendResponse({ success: true });
+        return;
       }
-    });
+      if (!ws && isUuid(chunkMeetingId)) connectWebSocket(chunkMeetingId);
+      const req = authFetch(`${BASE}/ingest/transcript`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(backendPayload),
+      });
+      pendingTranscriptSends.add(req);
+      req.finally(() => pendingTranscriptSends.delete(req));
+      req
+        .then((r) => sendResponse({ success: Boolean(r && r.ok) }))
+        .catch(() => sendResponse({ success: false }));
+    }).catch(() => sendResponse({ success: false }));
     return true;
   }
 
   if (msg.type === "END_MEETING" || msg.type === "REQUEST_END_MEETING") {
-    (async () => {
+    withLifecycleLock(async () => {
       await ensureRehydrated();
-      if (ws) { try { ws.close(); } catch (e) {} ws = null; }
+      if (startInFlightPromise) {
+        await Promise.race([
+          startInFlightPromise.catch(() => {}),
+          new Promise((r) => setTimeout(r, 2000)),
+        ]);
+      }
       const stored = await ext.storage.get(["currentMeetingId", "activeMeetCode", "activeMeetTabId"]);
       const meetingIdToEnd = activeMeetingId || msg.meetingId || stored?.currentMeetingId;
       const codeToClear = msg.meetCode || activeMeetCode || stored?.activeMeetCode || "";
@@ -1514,6 +1713,7 @@ ext.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         const meetTabs = await ext.tabs.query({ url: "*://meet.google.com/*" });
         for (const t of meetTabs || []) {
           if (t.id && t.id !== targetTabId && isMeetRoomUrl(t.url)) {
+            if (codeToClear && t.url && !t.url.includes(codeToClear)) continue;
             ext.sendTabMessage(t.id, { type: "REQUEST_END_MEETING" });
           }
         }
@@ -1533,6 +1733,8 @@ ext.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         }
       }
 
+      await drainPendingTranscriptSends();
+      closeActiveWebSocket();
       activeMeetingId = null;
       activeMeetTabId = null;
       activeMeetCode = "";
@@ -1554,7 +1756,7 @@ ext.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         });
       }
       sendResponse({ success: true });
-    })();
+    }).catch(() => sendResponse({ success: false }));
     return true;
   }
 
@@ -1641,14 +1843,17 @@ ext.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             try {
               realtimeData = await realtimeRes.json();
             } catch (e) {
-              realtimeError = "Failed to parse realtime insights";
+              realtimeError = "AI insights could not be loaded right now. Try again shortly.";
             }
           } else if (realtimeRes) {
             try {
               const errBody = await realtimeRes.json();
-              realtimeError = errBody.detail || errBody.error || `HTTP ${realtimeRes.status}`;
+              realtimeError = sanitizeErrorText(
+                errBody?.detail || errBody?.error,
+                friendlyHttpError(realtimeRes.status, "Unable to generate AI insights right now.")
+              );
             } catch (e) {
-              realtimeError = `Server error (${realtimeRes.status})`;
+              realtimeError = friendlyHttpError(realtimeRes.status, "Unable to generate AI insights right now.");
             }
           }
 
@@ -1671,7 +1876,7 @@ ext.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           await pushUpdate(realtimeData, targetId);
           sendResponse({ success: true, data: realtimeData });
         } catch (err) {
-          const errMsg = String(err.message || err);
+          const errMsg = "Unable to connect to MeetMaxxing AI. Check your connection and try again.";
           await pushUpdate({ error: errMsg }, targetId);
           sendResponse({ success: false, error: errMsg, data: { error: errMsg } });
         }
@@ -1687,9 +1892,9 @@ ext.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         return;
       }
 
-      if (ws?.readyState === WebSocket.OPEN) {
+      if (ws?.readyState === WebSocket.OPEN && wsMeetingId === targetId) {
         try { ws.send(JSON.stringify({ type: "ping" })); } catch (e) {}
-      } else {
+      } else if (ws?.readyState !== WebSocket.CONNECTING) {
         connectWebSocket(targetId);
       }
 
@@ -1700,13 +1905,25 @@ ext.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           method: isRecap ? "GET" : "POST",
           headers: { "Content-Type": "application/json" },
         });
-        if (!res || !res.ok) throw new Error(`HTTP ${res?.status || 500}`);
+        if (!res || !res.ok) {
+          let errDetail = "";
+          try {
+            const errBody = await res?.json?.();
+            errDetail = errBody?.detail || errBody?.error || "";
+          } catch {}
+          const friendly = sanitizeErrorText(
+            errDetail,
+            friendlyHttpError(res?.status || 500, "Unable to refresh AI insights right now.")
+          );
+          sendResponse({ success: false, error: friendly });
+          return;
+        }
         const data = await res.json();
         const update = isRecap ? buildRecapText(data, targetId) : data;
         await pushUpdate(update, targetId);
         sendResponse({ success: true, data: update });
       } catch (err) {
-        sendResponse({ success: false, error: String(err) });
+        sendResponse({ success: false, error: "Unable to reach MeetMaxxing right now. Check your connection and try again." });
       }
     })();
     return true;
@@ -1734,7 +1951,7 @@ ext.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.type === "CHECK_FOR_UPDATES") {
     checkForExtensionUpdates(Boolean(msg.force))
       .then((res) => sendResponse(res))
-      .catch((err) => sendResponse({ ok: false, version: ext.runtime?.getManifest?.()?.version || "", error: String(err?.message || err) }));
+      .catch(() => sendResponse({ ok: false, version: ext.runtime?.getManifest?.()?.version || "", error: "Unable to check for updates right now." }));
     return true;
   }
 
@@ -1751,7 +1968,7 @@ ext.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       const ver = ext.runtime?.getManifest?.()?.version || "";
       ext.broadcast({ type: "UPDATE_STATE_CHANGED", availableUpdate: null, version: ver });
       sendResponse({ ok: true });
-    })().catch((err) => sendResponse({ ok: false, error: String(err?.message || err) }));
+    })().catch(() => sendResponse({ ok: false, error: "Unable to update notification preference." }));
     return true;
   }
 

@@ -2,8 +2,9 @@ import { useState, useEffect, useRef, useCallback } from "react";
 import { M3eButton } from "@m3e/react/button";
 import { useCopilot } from "./hooks/useCopilot";
 import { Header, Footer, ErrorBanner } from "./components/skeleton/Layout";
-import { IdleState, EndedState, ExpiredState } from "./components/skeleton/States";
+import { IdleState, EndedState, ExpiredState, MissingKeyPrompt } from "./components/skeleton/States";
 import { LoginPrompt } from "./components/skeleton/LoginPrompt";
+import { normalizeEngineDisplay } from "./utils/errors";
 import { M3eLoading } from "./components/atoms/M3eLoading";
 import { LiveTranscript } from "./components/organisms/LiveTranscript";
 import { SuggestionAgent } from "./components/organisms/SuggestionAgent";
@@ -29,6 +30,7 @@ export default function App() {
     isProcessing,
     isEnding,
     poweredBy,
+    engineStatus,
     elapsedTime,
     consentGiven,
     meetingDetected,
@@ -68,14 +70,10 @@ export default function App() {
   const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   const getDynamicLabels = () => {
-    const provider = (poweredBy || "").toLowerCase();
+    const { isCustomKey, label } = normalizeEngineDisplay(poweredBy);
     let connectingStr = "Connecting to AI...";
-    if (provider.startsWith("byok")) connectingStr = `Routing to ${poweredBy}...`;
-    else if (provider.includes("groq")) connectingStr = "Connecting to Groq API...";
-    else if (provider.includes("openrouter")) connectingStr = "Connecting to OpenRouter...";
-    else if (provider.includes("perplexity")) connectingStr = "Connecting to Perplexity...";
-    else if (provider.includes("gemini")) connectingStr = "Connecting to Gemini API...";
-    else if (poweredBy && !provider.includes("error")) connectingStr = `Connecting to ${poweredBy}...`;
+    if (isCustomKey) connectingStr = `Using Custom Key (${label})...`;
+    else if (label && !label.toLowerCase().includes("error")) connectingStr = `Connecting to ${label}...`;
 
     return [
       connectingStr,
@@ -237,6 +235,7 @@ export default function App() {
         triggerAction={triggerAction}
         isEnding={isEnding}
         poweredBy={poweredBy}
+        engineStatus={engineStatus}
         availableUpdate={availableUpdate}
         onOpenUpdate={() => setUpdateDialogOpen(true)}
         onSignOut={signOut}
@@ -258,6 +257,11 @@ export default function App() {
       />
 
       {backendStarting && ColdStartBanner()}
+      {(!meetingId || isEnded) && errorMessage && (
+        <div className="mx-3 mt-1.5 shrink-0">
+          <ErrorBanner errorMessage={errorMessage} clearError={clearError} openUrl={openUrl} />
+        </div>
+      )}
 
       {showLoading ? (
         <main className="flex-1 flex flex-col min-h-0">{LoadingState()}</main>
@@ -281,6 +285,7 @@ export default function App() {
         <main className="flex-1 flex flex-col min-h-0">
           <IdleState
             poweredBy={poweredBy}
+            engineStatus={engineStatus}
             consentGiven={consentGiven}
             meetingDetected={meetingDetected}
             userEmail={userProfile?.email}
@@ -312,6 +317,7 @@ export default function App() {
               {tabBtn("recap", "ri-article-fill", "Recap")}
               {tabBtn("transcript", "ri-chat-voice-fill", "Feed")}
             </div>
+            {engineStatus?.missingByokKey && <MissingKeyPrompt compact onOpenUrl={openUrl} />}
             <ErrorBanner errorMessage={errorMessage} clearError={clearError} openUrl={openUrl} />
             <div
               className={

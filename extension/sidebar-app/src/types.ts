@@ -19,6 +19,17 @@ export interface CopilotUpdate {
   powered_by?: string;
 }
 
+export interface EngineStatus {
+  mode: "managed" | "manual";
+  isByok: boolean;
+  hasActiveKey: boolean;
+  missingByokKey: boolean;
+  activeLabel: string;
+  resolvedProvider: string;
+  modelOverride?: string;
+  updatedAt?: number;
+}
+
 export interface ReleaseUpdateInfo {
   version: string;
   tagName: string;

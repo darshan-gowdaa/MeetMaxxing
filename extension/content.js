@@ -178,7 +178,10 @@ function isActuallyLeftMeeting() {
   return !isOnMeetRoomUrl();
 }
 
+let isStartingSession = false;
+
 function startMeeting() {
+  if (isInCallSession || isStartingSession) return;
   const meetCode = getMeetCodeFromLocation();
   if (meetCode) lastMeetCode = meetCode;
 
@@ -194,6 +197,7 @@ function startMeeting() {
     try { chrome.storage.local.remove("meetingDetected"); } catch (e) {}
   }
 
+  isStartingSession = true;
   isInCallSession = true;
   stopStatePolling();
   consecutiveLeaveChecks = 0;
@@ -213,6 +217,9 @@ function startMeeting() {
   startCaptionObserver();
 
   safeSendMessage({ type: "START_MEETING", title, fallbackId: meetingId, meetCode }, (resp) => {
+    isStartingSession = false;
+    const currentCode = getMeetCodeFromLocation();
+    if (!isInCallSession || (meetCode && currentCode && meetCode !== currentCode)) return;
     if (resp?.meetingId) {
       window.meetingId = meetingId = resp.meetingId;
       if (chrome?.runtime?.id) {
@@ -250,6 +257,7 @@ function startMeeting() {
 
 function endMeeting(notifyBackground = true) {
   if (!meetingId && !isInCallSession) return;
+  isStartingSession = false;
   isInCallSession = false;
   consecutiveLeaveChecks = 0;
   if (endCheckInterval) { clearInterval(endCheckInterval); endCheckInterval = null; }
@@ -407,8 +415,11 @@ detectMeetingState();
 
 let lastUrl = location.href;
 let lastPathname = location.pathname;
+let isHandlingUrlChange = false;
 function handleUrlChange() {
-  if (location.href !== lastUrl) {
+  if (isHandlingUrlChange || location.href === lastUrl) return;
+  isHandlingUrlChange = true;
+  try {
     const pathnameChanged = location.pathname !== lastPathname;
     lastUrl = location.href;
     lastPathname = location.pathname;
@@ -417,6 +428,8 @@ function handleUrlChange() {
       endMeeting(true);
     }
     detectMeetingState();
+  } finally {
+    isHandlingUrlChange = false;
   }
 }
 window.addEventListener("popstate", handleUrlChange);

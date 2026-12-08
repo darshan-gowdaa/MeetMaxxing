@@ -3,25 +3,13 @@ import { getWebUrl, getBaseUrlBackend } from "../../config";
 import { M3eLoading } from "../atoms/M3eLoading";
 import { ChatBubble } from "../molecules/ChatBubble";
 import { copyToClipboard } from "../../lib/utils";
+import { toFriendlyError } from "../../utils/errors";
 
 // Browser API shim — extension runtime injects chrome or browser globally
 declare const chrome: any;
 declare const browser: any;
 const extApi = () =>
   typeof chrome !== "undefined" ? chrome : (typeof browser !== "undefined" ? browser : null);
-
-// Single source of truth for auth lives in the background worker — never write
-// tokens from the sidebar. Report 401s so the worker refreshes (or expires).
-const report401 = () => {
-  try {
-    const ext = extApi();
-    if (!ext?.runtime?.id || !ext.runtime.sendMessage) return;
-    const p = ext.runtime.sendMessage({ type: "REPORT_401" }, () => {
-      void ext.runtime?.lastError;
-    });
-    if (p && typeof p.catch === "function") p.catch(() => {});
-  } catch {}
-};
 
 export function ContextAgent({
   meetingId,
@@ -53,10 +41,12 @@ export function ContextAgent({
   const [autoScroll, setAutoScroll] = useState(true);
   const chatEndRef = useRef<HTMLDivElement>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const filesAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     return () => {
       abortRef.current?.abort();
+      filesAbortRef.current?.abort();
       if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
     };
   }, []);
@@ -66,7 +56,6 @@ export function ContextAgent({
     if (authToken) headers.set("Authorization", `Bearer ${authToken}`);
     let res = await fetch(url, { ...options, headers });
     if (res.status === 401) {
-      report401();
       const ext = extApi();
       const refreshResult = await new Promise<any>((resolve) => {
         const timeout = setTimeout(() => resolve(null), 8000);
@@ -121,13 +110,26 @@ export function ContextAgent({
   }, [authToken]);
 
   const fetchFiles = useCallback(async () => {
+    filesAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    filesAbortRef.current = ctrl;
     try {
-      const res = await authFetchWithRetry(`${getBaseUrlBackend()}/context/files`);
-      if (res.ok) setAvailableFiles((await res.json()).files || []);
+      const res = await authFetchWithRetry(`${getBaseUrlBackend()}/context/files`, {
+        signal: ctrl.signal,
+      });
+      if (res.ok && !ctrl.signal.aborted) {
+        setAvailableFiles((await res.json()).files || []);
+      }
     } catch {}
   }, [authFetchWithRetry]);
 
-  useEffect(() => { fetchFiles(); }, [fetchFiles, meetingId]);
+  useEffect(() => {
+    abortRef.current?.abort();
+    setChatHistory([]);
+    setUploadError("");
+    setSelectedTargetFiles([]);
+    fetchFiles();
+  }, [fetchFiles, meetingId]);
 
   useEffect(() => {
     if (pendingQuery) {
@@ -187,19 +189,19 @@ export function ContextAgent({
           method: "POST",
           body: fd,
         });
-        if (res.status === 401) { errMsg = "Session expired."; anyFailed = true; break; }
+        if (res.status === 401) { errMsg = "Your session expired. Sign in again to upload files."; anyFailed = true; break; }
         if (res.ok) uploaded.push(file.name);
         else {
           anyFailed = true;
           try {
             const errBody = await res.json();
-            if (errBody?.detail) errMsg = String(errBody.detail);
+            if (errBody?.detail) errMsg = toFriendlyError(errBody.detail, "Could not upload this document.");
           } catch {}
         }
       } catch { anyFailed = true; }
     }
     if (uploaded.length) { await fetchFiles(); setSelectedTargetFiles((p) => Array.from(new Set([...p, ...uploaded]))); }
-    if (errMsg || anyFailed) setUploadError(errMsg || "Some uploads failed.");
+    if (errMsg || anyFailed) setUploadError(errMsg || "Some documents could not be uploaded. Check the file format and try again.");
     setUploading(false);
     if (fileInputRef.current) fileInputRef.current.value = "";
   };
@@ -210,26 +212,42 @@ export function ContextAgent({
     if (inputRef.current) inputRef.current.style.height = "auto";
     setChatHistory((p) => [...p, { role: "user", content: text }]);
     setLoadingChat(true);
-    abortRef.current = new AbortController();
+    const ctrl = new AbortController();
+    abortRef.current = ctrl;
     try {
       const res = await authFetchWithRetry(`${getBaseUrlBackend()}/context/chat`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ meeting_id: meetingId, query: text, target_file: selectedTargetFiles.length ? selectedTargetFiles : null }),
-        signal: abortRef.current.signal,
+        signal: ctrl.signal,
       });
-      if (res.status === 401) { setChatHistory((p) => [...p, { role: "agent", content: "Session expired. Please log in again." }]); return; }
+      if (res.status === 401) { setChatHistory((p) => [...p, { role: "agent", content: "Your session expired. Sign in again to continue." }]); return; }
       if (res.ok) {
         const data = await res.json();
-        setChatHistory((p) => [...p, { role: "agent", content: data.answer, sources: data.sources }]);
+        setChatHistory((p) => [...p, { role: "agent", content: data.answer || "No answer available right now.", sources: data.sources }]);
       } else {
-        setChatHistory((p) => [...p, { role: "agent", content: "Error processing request." }]);
+        let friendly = res.status === 429
+          ? "AI usage limit reached. Configure your own key in Settings or try again shortly."
+          : "Could not answer right now. Please try again.";
+        try {
+          const errBody = await res.json();
+          if (errBody?.detail) friendly = toFriendlyError(errBody.detail, friendly);
+        } catch {}
+        setChatHistory((p) => [...p, { role: "agent", content: friendly }]);
       }
     } catch (e: any) {
-      setChatHistory((p) => [...p, { role: "agent", content: e.name === "AbortError" ? "Generation stopped." : "Network error." }]);
+      setChatHistory((p) => [
+        ...p,
+        {
+          role: "agent",
+          content: e?.name === "AbortError" ? "Generation stopped." : "Unable to reach MeetMaxxing AI right now. Check your connection and try again.",
+        },
+      ]);
     } finally {
-      setLoadingChat(false);
-      abortRef.current = null;
+      if (abortRef.current === ctrl) {
+        setLoadingChat(false);
+        abortRef.current = null;
+      }
     }
   };
 

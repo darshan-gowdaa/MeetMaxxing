@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef, useMemo, useCallback } from "react";
-import type { TranscriptChunk, CopilotUpdate, ReleaseUpdateInfo } from "../types";
+import type { TranscriptChunk, CopilotUpdate, EngineStatus, ReleaseUpdateInfo } from "../types";
 import { getBaseUrlBackend, getWebUrl } from "../config";
+import { toFriendlyError } from "../utils/errors";
 
 declare const chrome: any;
 declare const browser: any;
@@ -146,6 +147,9 @@ export function useCopilot() {
   const [isProcessing, setIsProcessing] = useState<boolean>(false);
   const [isEnding, setIsEnding] = useState<boolean>(false);
   const [poweredBy, setPoweredBy] = useState<string>("MeetMaxxing AI (Default)");
+  const [engineStatus, setEngineStatus] = useState<EngineStatus | null>(null);
+  const lastEngineUpdatedAtRef = useRef<number>(0);
+  const engineAbortRef = useRef<AbortController | null>(null);
   const [meetingStartTime, setMeetingStartTime] = useState<number>(Date.now());
   const [elapsedTime, setElapsedTime] = useState<string>("--:--");
   const [authState, setAuthState] = useState<"loading" | "authenticated" | "anonymous" | "expired">("loading");
@@ -219,8 +223,9 @@ export function useCopilot() {
   }, [meetingStartTime, meetingId, isEnded]);
 
   const handleCopilotUpdate = (data: CopilotUpdate) => {
+    if (data.meeting_id && meetingIdRef.current && data.meeting_id !== meetingIdRef.current) return;
     if (data.powered_by) setPoweredBy(data.powered_by);
-    if (data.error) setErrorMessage(data.error);
+    if (data.error) setErrorMessage(toFriendlyError(data.error));
     else setErrorMessage("");
     if (data.suggestions && Array.isArray(data.suggestions)) setSuggestions(data.suggestions);
     if (data.next_questions && Array.isArray(data.next_questions)) {
@@ -230,6 +235,45 @@ export function useCopilot() {
     }
     if (data.recap) setRecap(data.recap);
   };
+
+  const fetchActiveEngine = useCallback(async () => {
+    const token = authTokenRef.current;
+    if (!token || isJwtExpired(token)) return;
+    engineAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    engineAbortRef.current = ctrl;
+    try {
+      const res = await fetch(`${getBaseUrlBackend()}/api/api-keys/model-preferences`, {
+        headers: { Authorization: `Bearer ${token}` },
+        cache: "no-store",
+        signal: ctrl.signal,
+      });
+      if (ctrl.signal.aborted) return;
+      if (res.ok) {
+        const data = await res.json();
+        if (ctrl.signal.aborted || !data) return;
+        const mode = data.mode === "manual" ? "manual" : "managed";
+        const hasActiveKey = Boolean(data.has_active_key);
+        const missingByokKey = Boolean(data.missing_byok_key ?? (mode === "manual" && !hasActiveKey));
+        const nextLabel = data.active_label || "MeetMaxxing AI (Default)";
+        const nextStatus: EngineStatus = {
+          mode,
+          isByok: mode === "manual",
+          hasActiveKey,
+          missingByokKey,
+          activeLabel: nextLabel,
+          resolvedProvider: data.resolved_provider || "managed",
+          modelOverride: data.model_override || "",
+          updatedAt: Date.now(),
+        };
+        setPoweredBy(nextLabel);
+        setEngineStatus(nextStatus);
+        storageSet({ poweredBy: nextLabel, engineStatus: nextStatus });
+      } else if (res.status === 401) {
+        sendRuntimeMessage({ type: "REPORT_401" });
+      }
+    } catch {}
+  }, []);
 
   const normalizeForDedup = (val: string) =>
     val.toLowerCase().replace(/[^a-z0-9\s]/g, "").replace(/\s+/g, " ").trim();
@@ -312,6 +356,25 @@ export function useCopilot() {
   };
 
   useEffect(() => {
+    const mergeTranscriptSnapshot = (prev: TranscriptChunk[], incoming: TranscriptChunk[]) => {
+      if (incoming.length === 0) return prev.length === 0 ? prev : [];
+      if (prev.length > incoming.length) return prev;
+      if (prev.length === incoming.length) {
+        const lastPrev = prev[prev.length - 1];
+        const lastRes = incoming[incoming.length - 1];
+        if (
+          lastPrev?.text === lastRes?.text &&
+          lastPrev?.speaker === lastRes?.speaker &&
+          lastPrev?.timestamp === lastRes?.timestamp &&
+          lastPrev?.isFinal === lastRes?.isFinal &&
+          lastPrev?.utteranceId === lastRes?.utteranceId
+        ) {
+          return prev;
+        }
+      }
+      return incoming;
+    };
+
     const applyStorageSnapshot = (res: Record<string, any>) => {
       if ("authToken" in res) {
         setAuthToken(res.authToken || "");
@@ -340,23 +403,7 @@ export function useCopilot() {
         setMeetingTitle(res.meetingTitle || res.currentMeetingTitle || "Google Meet Session");
       }
       if (res.transcript && Array.isArray(res.transcript)) {
-        setTranscriptLines((prev) => {
-          if (prev.length === res.transcript.length) {
-            if (prev.length === 0) return prev;
-            const lastPrev = prev[prev.length - 1];
-            const lastRes = res.transcript[res.transcript.length - 1];
-            if (
-              lastPrev?.text === lastRes?.text &&
-              lastPrev?.speaker === lastRes?.speaker &&
-              lastPrev?.timestamp === lastRes?.timestamp &&
-              lastPrev?.isFinal === lastRes?.isFinal &&
-              lastPrev?.utteranceId === lastRes?.utteranceId
-            ) {
-              return prev;
-            }
-          }
-          return res.transcript;
-        });
+        setTranscriptLines((prev) => mergeTranscriptSnapshot(prev, res.transcript));
       }
       if (res.copilot_state) {
         const serialized = JSON.stringify(res.copilot_state);
@@ -364,13 +411,18 @@ export function useCopilot() {
           lastCopilotStateJsonRef.current = serialized;
           handleCopilotUpdate(res.copilot_state);
           if (!res.copilot_state.error && res.copilot_state.error_message) {
-            setErrorMessage(res.copilot_state.error_message);
+            setErrorMessage(toFriendlyError(res.copilot_state.error_message));
           }
         }
       } else {
         lastCopilotStateJsonRef.current = "";
       }
       if (res.poweredBy) setPoweredBy(res.poweredBy);
+      if ("engineStatus" in res) setEngineStatus(res.engineStatus || null);
+      if (typeof res.engineUpdatedAt === "number" && res.engineUpdatedAt > lastEngineUpdatedAtRef.current) {
+        lastEngineUpdatedAtRef.current = res.engineUpdatedAt;
+        fetchActiveEngine();
+      }
       if (res.meetingStartTime) setMeetingStartTime(res.meetingStartTime);
       setBackendStarting(Boolean(res.backendStarting));
       if (res.mm_consent_granted !== undefined) setConsentGiven(Boolean(res.mm_consent_granted));
@@ -391,6 +443,8 @@ export function useCopilot() {
       "currentMeetingTitle",
       "meetingTitle",
       "poweredBy",
+      "engineStatus",
+      "engineUpdatedAt",
       "meetingStartTime",
       "authToken",
       "authState",
@@ -466,9 +520,14 @@ export function useCopilot() {
         setMeetingDetected(false);
       } else if (msg.type === "MIC_ERROR") {
         setErrorMessage(
-          msg.message ||
-            "Tab audio capture failed (permission missing or blocked). Please allow it in browser settings."
+          toFriendlyError(
+            msg.message,
+            "Tab audio capture failed. Check browser permissions and try again."
+          )
         );
+      } else if (msg.type === "ENGINE_UPDATED") {
+        if (msg.engineStatus) setEngineStatus(msg.engineStatus);
+        if (msg.poweredBy) setPoweredBy(msg.poweredBy);
       } else if (msg.type === "UPDATE_STATE_CHANGED") {
         if (msg.version) setAppVersion(msg.version);
         setAvailableUpdate(msg.availableUpdate || null);
@@ -479,7 +538,7 @@ export function useCopilot() {
     const storageListener = (changes: any, area: string) => {
       if (area !== "local") return;
       if (changes.transcript && Array.isArray(changes.transcript.newValue)) {
-        setTranscriptLines(changes.transcript.newValue);
+        setTranscriptLines((prev) => mergeTranscriptSnapshot(prev, changes.transcript.newValue));
       }
       if (changes.copilot_state?.newValue) {
         const serialized = JSON.stringify(changes.copilot_state.newValue);
@@ -512,6 +571,11 @@ export function useCopilot() {
       if (changes.authState?.newValue) setAuthState(changes.authState.newValue);
       if (changes.backendStarting) setBackendStarting(!!changes.backendStarting.newValue);
       if (changes.poweredBy?.newValue) setPoweredBy(changes.poweredBy.newValue);
+      if (changes.engineStatus) setEngineStatus(changes.engineStatus.newValue || null);
+      if (changes.engineUpdatedAt?.newValue) {
+        lastEngineUpdatedAtRef.current = changes.engineUpdatedAt.newValue;
+        fetchActiveEngine();
+      }
       if (changes.mm_consent_granted) setConsentGiven(Boolean(changes.mm_consent_granted.newValue));
       if (changes.meetingDetected) setMeetingDetected(Boolean(changes.meetingDetected.newValue));
       if (changes.ccUnavailable !== undefined) setCcUnavailable(Boolean(changes.ccUnavailable.newValue));
@@ -567,7 +631,7 @@ export function useCopilot() {
       }
       clearInterval(pollInterval);
     };
-  }, []);
+  }, [fetchActiveEngine]);
 
   // Ping Render server on extension mount and check lightly on visibility focus
   useEffect(() => {
@@ -602,36 +666,23 @@ export function useCopilot() {
 
   // Proactively fetch active model preferences when authenticated or tab regains focus
   useEffect(() => {
-    if (!authToken) return;
-    let isMounted = true;
-    const fetchActiveEngine = async () => {
-      try {
-        const res = await fetch(`${getBaseUrlBackend()}/api/api-keys/model-preferences`, {
-          headers: { Authorization: `Bearer ${authToken}` },
-        });
-        if (res.ok && isMounted) {
-          const data = await res.json();
-          if (data && data.active_label) {
-            setPoweredBy(data.active_label);
-            if (ext && ext.storage?.local) {
-              ext.storage.local.set({ poweredBy: data.active_label });
-            }
-          }
-        } else if (res.status === 401) {
-          sendRuntimeMessage({ type: "REPORT_401" });
-        }
-      } catch {}
-    };
+    if (!authToken) {
+      setEngineStatus(null);
+      return;
+    }
     fetchActiveEngine();
     const onVisible = () => {
       if (document.visibilityState === "visible") fetchActiveEngine();
     };
+    const onFocus = () => fetchActiveEngine();
     document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("focus", onFocus);
     return () => {
-      isMounted = false;
+      engineAbortRef.current?.abort();
       document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("focus", onFocus);
     };
-  }, [authToken]);
+  }, [authToken, fetchActiveEngine]);
 
   const triggerAction = useCallback(async (actionType: string) => {
     const isEndAction = actionType === "REQUEST_END_MEETING" || actionType === "END_MEETING";
@@ -657,8 +708,12 @@ export function useCopilot() {
               setIsEnding(false);
             } else {
               setIsProcessing(false);
+              if (!res) {
+                setErrorMessage("Extension did not respond in time. Try refreshing the Google Meet tab.");
+                return;
+              }
               if (res?.error) {
-                setErrorMessage(res.error);
+                setErrorMessage(toFriendlyError(res.error));
               }
               if (res?.data) {
                 handleCopilotUpdate(res.data);
@@ -696,7 +751,7 @@ export function useCopilot() {
         setTabAudioPending(true);
         setErrorMessage("Click the MeetMaxxing toolbar icon once while on Google Meet to allow Tab Audio capture.");
       } else if (res?.error) {
-        setErrorMessage(res.error);
+        setErrorMessage(toFriendlyError(res.error));
       }
     });
   };
@@ -742,7 +797,7 @@ export function useCopilot() {
         return {
           ok: false,
           version: currentVer,
-          error: res.status === 403 || res.status === 429 ? "Rate limited" : `GitHub API returned ${res.status}`,
+          error: res.status === 403 || res.status === 429 ? "Rate limited" : "Update check unavailable",
         };
       }
       const json = await res.json();
@@ -766,8 +821,8 @@ export function useCopilot() {
         return { ok: true, upToDate: false, version: currentVer, availableUpdate: releasePayload, latestRelease: releasePayload };
       }
       return { ok: true, upToDate: true, version: currentVer, availableUpdate: null, latestRelease: releasePayload };
-    } catch (err: any) {
-      return { ok: false, version: currentVer, error: String(err?.message || err || "Network error") };
+    } catch {
+      return { ok: false, version: currentVer, error: "Unable to check for updates right now." };
     }
   };
 
@@ -845,11 +900,13 @@ export function useCopilot() {
     setNextQuestions([]);
     setRecap("");
     setErrorMessage("");
+    setEngineStatus(null);
+    setPoweredBy("MeetMaxxing AI (Default)");
     setMeetingTitle("Google Meet Session");
     await new Promise<void>((resolve) => {
       sendRuntimeMessage({ type: "SIGN_OUT" }, () => resolve(), 3000);
     });
-    storageRemove(["authToken", "authRefreshToken", "currentMeetingId", "meetingTitle"]);
+    storageRemove(["authToken", "authRefreshToken", "currentMeetingId", "meetingTitle", "engineStatus", "engineUpdatedAt", "poweredBy"]);
     storageSet({ authState: "anonymous" });
   }, []);
 
@@ -857,7 +914,7 @@ export function useCopilot() {
     async (rawToken: string): Promise<{ ok: boolean; error?: string }> => {
       const clean = String(rawToken || "").trim().replace(/^Bearer\s+/i, "");
       if (clean.split(".").length !== 3) {
-        return { ok: false, error: "Invalid JWT format. Copy the full token from the web page." };
+        return { ok: false, error: "Invalid access token format. Copy the full token from the web page." };
       }
       if (isJwtExpired(clean)) {
         return { ok: false, error: "This token is already expired. Sign in again to generate a fresh one." };
@@ -912,6 +969,7 @@ export function useCopilot() {
     isProcessing,
     isEnding,
     poweredBy,
+    engineStatus,
     elapsedTime,
     consentGiven,
     meetingDetected,

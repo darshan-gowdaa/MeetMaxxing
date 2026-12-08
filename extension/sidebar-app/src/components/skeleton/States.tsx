@@ -1,11 +1,59 @@
 import { useState, useEffect, useCallback } from "react";
 import { M3eButton } from "@m3e/react/button";
+import { M3eCard } from "@m3e/react/card";
 import { M3eLoading } from "../atoms/M3eLoading";
+import type { EngineStatus } from "../../types";
+import { normalizeEngineDisplay } from "../../utils/errors";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+export function MissingKeyPrompt({
+  onOpenUrl,
+  compact = false,
+}: {
+  onOpenUrl: (pathOrUrl: string) => void;
+  compact?: boolean;
+}) {
+  return (
+    <M3eCard
+      variant="outlined"
+      className={compact ? "mb-2 shrink-0 text-left" : "w-full max-w-[260px] text-left shrink-0"}
+      style={{
+        display: "block",
+        ["--m3e-card-container-color" as string]: "var(--md-sys-color-tertiary-container, var(--warning-container))",
+        ["--m3e-card-outline-color" as string]: "var(--warning)",
+        ["--m3e-card-shape" as string]: "20px",
+      }}
+    >
+      <div className="p-3 flex flex-col gap-2 text-on-warning-container">
+        <div className="flex items-start gap-2">
+          <span className="w-7 h-7 rounded-xl bg-warning/20 text-warning flex items-center justify-center shrink-0 mt-0.5">
+            <i className="ri-key-2-fill text-sm" />
+          </span>
+          <div className="flex flex-col gap-0.5 min-w-0">
+            <span className="text-[12.5px] font-bold leading-tight">Custom AI Key Needed</span>
+            <span className="text-[11px] opacity-90 leading-snug">
+              Custom Key mode is active, but no verified key is configured yet.
+            </span>
+          </div>
+        </div>
+        <M3eButton
+          variant="filled"
+          size="extra-small"
+          style={{ width: "100%" }}
+          onClick={() => onOpenUrl("/settings/api-keys")}
+        >
+          <i slot="icon" className="ri-settings-4-line text-xs" />
+          Configure AI Key
+        </M3eButton>
+      </div>
+    </M3eCard>
+  );
+}
+
 export function IdleState({
   poweredBy,
+  engineStatus,
   consentGiven,
   meetingDetected,
   userEmail,
@@ -15,6 +63,7 @@ export function IdleState({
   onSignOut,
 }: {
   poweredBy?: string;
+  engineStatus?: EngineStatus | null;
   consentGiven?: boolean;
   meetingDetected?: boolean;
   userEmail?: string;
@@ -24,7 +73,10 @@ export function IdleState({
   onSignOut?: () => void;
 }) {
   const [checkingMeet, setCheckingMeet] = useState(false);
-  const isByok = (poweredBy || "").toLowerCase().startsWith("byok");
+  const parsedEngine = normalizeEngineDisplay(poweredBy);
+  const isCustomKey = Boolean(engineStatus?.isByok ?? parsedEngine.isCustomKey);
+  const missingCustomKey = Boolean(engineStatus?.missingByokKey);
+  const engineLabel = isCustomKey ? `Custom Key: ${parsedEngine.label}` : parsedEngine.label;
 
   const handleSyncCheck = async () => {
     if (!onSyncMeeting || checkingMeet) return;
@@ -53,18 +105,20 @@ export function IdleState({
             </p>
           </div>
 
-          {poweredBy && (
+          {missingCustomKey ? (
+            <MissingKeyPrompt onOpenUrl={onOpenUrl} />
+          ) : poweredBy ? (
             <div
               className={`flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-semibold border ${
-                isByok
+                isCustomKey
                   ? "bg-warning-container/60 text-on-warning-container border-warning/30"
                   : "bg-primary-dim text-primary border-primary/25"
               }`}
             >
-              <i className={isByok ? "ri-key-2-fill text-xs" : "ri-sparkling-fill text-xs"} />
-              <span className="truncate max-w-[220px]">Active: {poweredBy}</span>
+              <i className={isCustomKey ? "ri-key-2-fill text-xs" : "ri-sparkling-fill text-xs"} />
+              <span className="truncate max-w-[220px]">Active: {engineLabel}</span>
             </div>
-          )}
+          ) : null}
 
           <div className="w-full max-w-[240px] flex flex-col gap-2 mt-1">
             <M3eButton variant="filled" size="medium" style={{ width: "100%" }} onClick={onGrantConsent}>
@@ -117,21 +171,23 @@ export function IdleState({
           </p>
         </div>
 
-        {poweredBy && (
+        {missingCustomKey ? (
+          <MissingKeyPrompt onOpenUrl={onOpenUrl} />
+        ) : poweredBy ? (
           <button
             type="button"
             onClick={() => onOpenUrl("/settings/api-keys")}
             className={`flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-semibold border transition-all hover:brightness-110 cursor-pointer ${
-              isByok
+              isCustomKey
                 ? "bg-warning-container/60 text-on-warning-container border-warning/30"
                 : "bg-primary-dim text-primary border-primary/25"
             }`}
             title="Configure AI model preferences"
           >
-            <i className={isByok ? "ri-key-2-fill text-xs" : "ri-sparkling-fill text-xs"} />
-            <span className="truncate max-w-[210px]">Active: {poweredBy}</span>
+            <i className={isCustomKey ? "ri-key-2-fill text-xs" : "ri-sparkling-fill text-xs"} />
+            <span className="truncate max-w-[210px]">Active: {engineLabel}</span>
           </button>
-        )}
+        ) : null}
 
         <div className="flex flex-col gap-2 w-full max-w-[250px] mt-1">
           <button

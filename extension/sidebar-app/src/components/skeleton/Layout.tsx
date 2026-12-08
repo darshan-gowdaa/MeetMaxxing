@@ -5,6 +5,8 @@ import { M3eButton } from "@m3e/react/button";
 import { M3eCard } from "@m3e/react/card";
 import { M3eIconButton } from "@m3e/react/icon-button";
 import { M3eLoading } from "../atoms/M3eLoading";
+import type { EngineStatus } from "../../types";
+import { normalizeEngineDisplay, toFriendlyError } from "../../utils/errors";
 
 interface HeaderProps {
   authToken?: string;
@@ -15,6 +17,7 @@ interface HeaderProps {
   triggerAction?: (action: string) => void;
   isEnding?: boolean;
   poweredBy?: string;
+  engineStatus?: EngineStatus | null;
   availableUpdate?: { version: string } | null;
   onOpenUpdate?: () => void;
   onSignOut?: () => void | Promise<void>;
@@ -30,6 +33,7 @@ export function Header({
   triggerAction,
   isEnding,
   poweredBy,
+  engineStatus,
   availableUpdate,
   onOpenUpdate,
   onSignOut,
@@ -41,10 +45,10 @@ export function Header({
     setConfirmSignOut(false);
   }, [authToken, meetingId]);
 
-  const isByok = (poweredBy || "").toLowerCase().startsWith("byok");
-  const displayEngine = isByok
-    ? (poweredBy || "").replace(/^byok:\s*/i, "")
-    : (poweredBy || "MeetMaxxing AI").replace(/^meetmaxxing ai\s*\(?/i, "").replace(/\)$/, "") || "Default";
+  const parsedEngine = normalizeEngineDisplay(poweredBy);
+  const isCustomKey = Boolean(engineStatus?.isByok ?? parsedEngine.isCustomKey);
+  const missingCustomKey = Boolean(engineStatus?.missingByokKey);
+  const displayEngine = missingCustomKey ? "Add AI Key" : parsedEngine.label;
 
   const isLive = Boolean(meetingId && !isEnded);
   const statusLabel = !authToken ? "Signed out" : isLive ? "Live" : isEnded ? "Ended" : "Idle";
@@ -145,14 +149,34 @@ export function Header({
               type="button"
               onClick={() => onOpenUrl?.("/settings/api-keys")}
               className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border min-w-0 max-w-[235px] transition-colors cursor-pointer hover:brightness-110 ${
-                isByok
-                  ? "bg-warning-container/60 text-on-warning-container border-warning/30"
-                  : "bg-primary-dim text-primary border-primary/20"
+                missingCustomKey
+                  ? "bg-risk-container text-on-risk-container border-risk/30"
+                  : isCustomKey
+                    ? "bg-warning-container/60 text-on-warning-container border-warning/30"
+                    : "bg-primary-dim text-primary border-primary/20"
               }`}
-              title={`${isByok ? "BYOK Engine" : "Active AI Engine"}: ${poweredBy || displayEngine} (Click to configure)`}
+              title={
+                missingCustomKey
+                  ? "Custom Key mode needs an active provider key (Click to configure)"
+                  : `${isCustomKey ? "Custom Key Engine" : "Active AI Engine"}: ${displayEngine} (Click to configure)`
+              }
             >
-              <i className={isByok ? "ri-key-2-fill text-[10px] shrink-0" : "ri-sparkling-fill text-[10px] shrink-0"} />
-              <span className="truncate">{isByok ? `BYOK: ${displayEngine}` : displayEngine}</span>
+              <i
+                className={
+                  missingCustomKey
+                    ? "ri-error-warning-fill text-[10px] shrink-0"
+                    : isCustomKey
+                      ? "ri-key-2-fill text-[10px] shrink-0"
+                      : "ri-sparkling-fill text-[10px] shrink-0"
+                }
+              />
+              <span className="truncate">
+                {missingCustomKey
+                  ? "Key Needed · Setup"
+                  : isCustomKey
+                    ? `Custom Key: ${displayEngine}`
+                    : displayEngine}
+              </span>
             </button>
           ) : (
             <span className="text-[10px] text-text-muted truncate">Ready when you sign in</span>
@@ -256,10 +280,12 @@ export function ErrorBanner({
   openUrl?: (path: string) => void;
 }) {
   if (!errorMessage) return null;
-  const isApiError =
-    errorMessage.includes("Limit Exceeded") ||
-    errorMessage.includes("API key") ||
-    errorMessage.includes("API keys");
+  const cleanMessage = toFriendlyError(errorMessage);
+  const isKeyError =
+    cleanMessage.includes("limit") ||
+    cleanMessage.includes("AI key") ||
+    cleanMessage.includes("provider") ||
+    cleanMessage.includes("Settings");
 
   return (
     <M3eCard
@@ -276,9 +302,9 @@ export function ErrorBanner({
           <ShieldAlert className="w-[18px] h-[18px] text-risk shrink-0 mt-0.5" />
           <div className="flex flex-col gap-0.5 pr-7 flex-1 min-w-0">
             <span className="font-bold text-on-risk-container tracking-tight text-[13px]">
-              Something went wrong
+              Attention needed
             </span>
-            <span className="leading-relaxed opacity-95 break-words">{errorMessage}</span>
+            <span className="leading-relaxed opacity-95 break-words">{cleanMessage}</span>
           </div>
           {clearError && (
             <div className="absolute top-2 right-2">
@@ -294,7 +320,7 @@ export function ErrorBanner({
           )}
         </div>
 
-        {isApiError && (
+        {isKeyError && (
           <div className="pl-[28px] w-full">
             <M3eButton
               variant="filled"
@@ -306,7 +332,7 @@ export function ErrorBanner({
               onClick={() => openUrl?.("/settings/api-keys")}
             >
               <i slot="icon" className="ri-key-2-fill text-xs" />
-              Manage API Keys
+              Manage AI Keys
             </M3eButton>
           </div>
         )}
